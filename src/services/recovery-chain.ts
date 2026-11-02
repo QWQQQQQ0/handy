@@ -111,7 +111,7 @@ export class RecoveryChain {
     for (const delta of scrollAmounts) {
       await this.skillExecutor.executeToolCall('desktop_scroll', {
         x: 400, y: 400, delta,  // center-ish area
-      });
+      }, { screenCoords: true });
       await new Promise((r) => setTimeout(r, 200));
 
       if (target?.role) {

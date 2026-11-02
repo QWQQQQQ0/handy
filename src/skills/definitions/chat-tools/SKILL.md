@@ -178,7 +178,7 @@ tools:
         status:
           type: string
           enum: [success, partial, failed]
-          description: Task outcome (default: success)
+          description: 'Task outcome (default: success)'
       required: [summary]
 
   - name: store_experience

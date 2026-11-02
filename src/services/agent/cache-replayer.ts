@@ -135,7 +135,7 @@ export async function replayCachedActions(
           if (windowBounds) {
             const absX = Math.round(windowBounds.x + cx * windowBounds.width);
             const absY = Math.round(windowBounds.y + cy * windowBounds.height);
-            const clickResult = await deps.skillExecutor.executeToolCall('desktop_click', { x: absX, y: absY });
+            const clickResult = await deps.skillExecutor.executeToolCall('desktop_click', { x: absX, y: absY }, { screenCoords: true });
             if (clickResult.success) {
               results.push(clickResult);
               stateMachine?.transition(toolName, true, clickResult.data ?? null);
@@ -161,7 +161,7 @@ export async function replayCachedActions(
       : JSON.stringify(toolArgs);
     console.log(`[cache-replayer] ▶ ${toolName}(${argsPreview})`);
     const toolStart = Date.now();
-    const result = await deps.skillExecutor.executeToolCall(toolName, toolArgs);
+    const result = await deps.skillExecutor.executeToolCall(toolName, toolArgs, { screenCoords: true });
     const toolDuration = Date.now() - toolStart;
     console.log(`[cache-replayer] ◀ ${toolName} ${result.success ? '✓' : '✗'} ${toolDuration}ms${result.message ? ` — ${result.message.substring(0, 100)}` : ''}`);
     results.push(result);
@@ -220,7 +220,7 @@ export async function replayCachedActions(
       );
 
       if (recoveryResult.recovered) {
-        const retryResult = await deps.skillExecutor.executeToolCall(toolName, toolArgs);
+        const retryResult = await deps.skillExecutor.executeToolCall(toolName, toolArgs, { screenCoords: true });
         if (!retryResult.success) return null;
         results[results.length - 1] = retryResult;
         stateMachine?.resetFailures();
@@ -234,7 +234,7 @@ export async function replayCachedActions(
           if (windowBounds) {
             const absX = Math.round(windowBounds.x + cx * windowBounds.width);
             const absY = Math.round(windowBounds.y + cy * windowBounds.height);
-            const clickResult = await deps.skillExecutor.executeToolCall('desktop_click', { x: absX, y: absY });
+            const clickResult = await deps.skillExecutor.executeToolCall('desktop_click', { x: absX, y: absY }, { screenCoords: true });
             if (clickResult.success) {
               results[results.length - 1] = clickResult;
               stateMachine?.transition(toolName, true, clickResult.data ?? null);

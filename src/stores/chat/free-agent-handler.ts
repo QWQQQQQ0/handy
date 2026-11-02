@@ -102,7 +102,7 @@ export async function handleFreeAgent(ctx: FreeAgentContext): Promise<boolean> {
           });
         } else if (ev.type === 'tool_start') {
           const toolCall: ToolCallEntry = {
-            id: `${ev.name}-${ev.turn}`,
+            id: ev.id || `${ev.name}-${ev.turn}`,
             type: 'function',
             function: { name: ev.name, arguments: JSON.stringify(ev.args) },
           };
@@ -119,7 +119,7 @@ export async function handleFreeAgent(ctx: FreeAgentContext): Promise<boolean> {
           });
         } else if (ev.type === 'tool_end') {
           const toolMsgId = crypto.randomUUID();
-          const toolCallId = `${ev.name}-${ev.turn}`;
+          const toolCallId = ev.id || `${ev.name}-${ev.turn}`;
           const toolResult = ev.message
             ? (typeof ev.message === 'string' ? ev.message : JSON.stringify(ev.message))
             : `ok`;

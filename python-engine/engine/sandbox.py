@@ -17,10 +17,16 @@ from typing import Any
 def _handle_exec_python(params: dict) -> dict:
     """Execute arbitrary Python code in a restricted sandbox.
 
-    Allowed modules (SAFE_MODULES):
-      json, math, datetime, re, collections, itertools, random, statistics,
-      uuid, base64, hashlib, textwrap, string, typing, enum, functools,
-      operator, bisect, decimal, fractions, copy.
+    Permission model (three levels, two orthogonal switches):
+
+      - restricted: allowAllImports=false, fullBuiltins=false, allowedImports=[]
+          → only SAFE_STDLIB (21 stdlib modules).
+      - code (default): allowAllImports=false, fullBuiltins=false, allowedImports=<whitelist>
+          → SAFE_STDLIB + allowedImports (pre-installed third-party libs).
+      - free: allowAllImports=true, fullBuiltins=true
+          → any import except DENY_MODULES, full builtins (repr/open/format).
+
+    DENY_MODULES are always blocked (even free level).
 
     The value of a variable named ``result`` in the executed scope is
     returned as the ``result`` field.
@@ -29,6 +35,8 @@ def _handle_exec_python(params: dict) -> dict:
     timeout_sec = params.get("timeout_sec", 30)
     input_vars = params.get("params", {})
     allow_all = params.get("allowAllImports", False)
+    full_builtins = params.get("fullBuiltins", False)
+    allowed_imports = set(params.get("allowedImports", []) or [])
 
     import io
     import sys
@@ -39,20 +47,36 @@ def _handle_exec_python(params: dict) -> dict:
     captured_stdout, captured_stderr = io.StringIO(), io.StringIO()
     sys.stdout, sys.stderr = captured_stdout, captured_stderr
 
-    SAFE_MODULES = {
+    SAFE_STDLIB = {
         "json", "math", "datetime", "re", "collections", "itertools",
         "random", "statistics", "uuid", "base64", "hashlib", "textwrap",
         "string", "typing", "enum", "functools", "operator", "bisect",
         "decimal", "fractions", "copy",
     }
 
+    # Dangerous modules — blocked at every level, including free.
+    DENY_MODULES = {
+        "os", "subprocess", "ctypes", "importlib", "socket", "shutil",
+        "sys", "pathlib", "multiprocessing", "pickle", "marshal",
+    }
+
     def safe_import(name, *args):
-        if name not in SAFE_MODULES:
+        root = name.split('.')[0]
+        if allow_all:
+            if root in DENY_MODULES:
+                raise ImportError(f"Module '{name}' is not allowed")
+        elif root not in SAFE_STDLIB and root not in allowed_imports:
             raise ImportError(f"Module '{name}' is not allowed")
         return __import__(name, *args)
 
-    safe_globals = {
-        "__builtins__": {
+    if full_builtins:
+        # Full builtins (repr/open/format/...) but still gate __import__
+        # through safe_import so DENY_MODULES cannot be bypassed.
+        import builtins as _builtins
+        builtins_dict = dict(vars(_builtins))
+        builtins_dict['__import__'] = safe_import
+    else:
+        builtins_dict = {
             "print": print,
             "len": len,
             "range": range,
@@ -88,8 +112,11 @@ def _handle_exec_python(params: dict) -> dict:
             "IndexError": IndexError,
             "Exception": Exception,
             "StopIteration": StopIteration,
-            "__import__": __import__ if allow_all else safe_import,
+            "__import__": safe_import,
         }
+
+    safe_globals = {
+        "__builtins__": builtins_dict,
     }
     safe_globals.update(input_vars)
 

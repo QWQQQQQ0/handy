@@ -241,7 +241,7 @@ tools:
           description: Python 3.14 code to execute. Set 'result' variable to return data.
         timeout_sec:
           type: number
-          description: Execution timeout in seconds. Default: 60.
+          description: 'Execution timeout in seconds. Default: 60.'
       required: [code]
     returns: '{"success":true/false,"result":"return value","output":"stdout text","error":"error message","duration_ms":number}'
 

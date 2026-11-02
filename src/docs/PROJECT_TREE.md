@@ -219,7 +219,7 @@ src/stores/
 ```
 src/skills/
 ├── skill.ts                      -- Skill 接口 + 工具格式化辅助 (toolToOpenAI)
-├── executor.ts                   -- SkillExecutor：注册、分发、构建 LLM 工具列表 + LEGACY_MAP 向后兼容
+├── executor.ts                   -- SkillExecutor：注册、分发、构建 LLM 工具列表 + LEGACY_MAP 向后兼容 + 坐标还原中间件（VisualFrame 换算、截图压缩与帧登记、坐标回显还原）
 ├── loader.ts                     -- 技能加载器：import.meta.glob 扫描 public/skills/*/SKILL.md → 标准解析
 ├── standard-md-parser.ts         -- AgentSkills 标准 SKILL.md 解析/生成 (js-yaml, 含 Handy 扩展 tools + x-i18n)
 ├── skill-md-adapter.ts           -- SkillMdAdapter：将标准 SKILL.md 目录适配为 Skill 接口 (三级渐进加载)
@@ -291,7 +291,7 @@ src/services/
 ├── app-logger.ts                 -- 应用日志器
 ├── global-listener.ts            -- 全局输入监听服务
 ├── unified-analyzer.ts           -- 统一分析器 Barrel 导出 (详见 analyzer/ 子目录)
-├── unified-executor.ts           -- 统一执行引擎
+├── unified-executor.ts           -- 统一执行引擎 (支持 repeat 重复执行整套步骤)
 ├── unified-recorder.ts           -- 统一录制器 Barrel 导出 (详见 recorder/ 子目录)
 ├── web-recorder.ts               -- Web 录制器 (Playwright DOM 采集)
 ├── page-knowledge.ts             -- 页面知识库服务
@@ -322,8 +322,9 @@ src/services/recorder/
 
 ```
 src/services/analyzer/
-├── index.ts                   -- UnifiedAnalyzer 主类 (组合) + 单例导出
-├── types.ts                   -- LLMAnalysisResult, CoordinatePattern 类型
+├── index.ts                   -- UnifiedAnalyzer 主类 (组合) + 单例导出 (analyze=LLM 优先, analyzeLocal=无 LLM 直接重放)
+├── types.ts                   -- LLMAnalysisResult, CoordinatePattern, RefineResult 类型
+├── timeline.ts                -- 合并时间线：录制事件 + 手动插入步骤排成统一有序清单 (本地生成与 LLM 提示共用)
 ├── utils.ts                   -- median, variance, diffs, getScreenCoord
 ├── data-flow.ts               -- extractDataFlow + 辅助函数
 ├── coord-patterns.ts          -- 坐标模式检测、摘要、应用 + 冗余点击清理
@@ -543,7 +544,8 @@ src/utils/
 ├── content.ts                    -- 消息内容序列化
 ├── crypto.ts                     -- AES-GCM 加密 (API Key)
 ├── image.ts                      -- 图片压缩 (CompressedImage)
-├── coordinate-scale.ts           -- 坐标转换：压缩比例还原、窗口偏移
+├── coordinate-scale.ts           -- 坐标转换：压缩比例还原、窗口偏移、SVG path 缩放
+├── visual-context.ts             -- 截图帧 (VisualFrame)：坐标空间唯一真相，LLM 图片坐标→屏幕坐标统一换算
 ├── retry.ts                      -- 指数退避重试
 ├── save-images.ts                -- LLM 图片保存到磁盘
 ├── multimodal-provider.ts        -- 多模态自动切换
@@ -590,14 +592,14 @@ src/components/
 │   └── tool-selector-panel.tsx   -- 工具选择面板
 ├── recorder/                     -- 录制器组件
 │   ├── index.tsx                 -- 桶文件
-│   ├── recorder-mode.tsx         -- 录制流程控制 (主壳)
+│   ├── recorder-mode.tsx         -- 录制流程控制 (主壳，AI 分析 / 直接重放 双入口 + 重复执行次数)
 │   ├── recorder-panel.tsx        -- 录制面板
 │   ├── event-list.tsx            -- 事件列表
 │   ├── manual-recorder.tsx       -- 手动录制器
 │   ├── template-preview.tsx      -- 模板预览
 │   ├── insert-step-dialog.tsx    -- 插入步骤对话框
 │   ├── param-dialog.tsx          -- 参数输入对话框
-│   └── refine-panel.tsx          -- 模板微调对话面板
+│   └── refine-panel.tsx          -- 模板微调对话面板（支持提问讨论 / 修改模板两种意图）
 ```
 
 ### src/docs/ -- 内部文档

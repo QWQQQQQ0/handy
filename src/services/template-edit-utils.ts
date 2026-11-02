@@ -44,6 +44,8 @@ export function applyStepFieldEdit(
       return { ...step, params: { ...step.params, systemPrompt: value as string } };
     case 'multimodal':
       return { ...step, params: { ...step.params, multimodal: value as boolean } };
+    case 'duration':
+      return { ...step, params: { ...step.params, duration: value as number } };
     default:
       return step;
   }

@@ -11,8 +11,12 @@ export interface PythonExecParams {
   code: string;
   timeoutSec?: number;
   params?: Record<string, unknown>;
-  /** Bypass SAFE_MODULES whitelist, allow all Python imports */
+  /** Bypass SAFE_MODULES whitelist, allow all Python imports (except DENY_MODULES) */
   allowAllImports?: boolean;
+  /** Use full builtins (repr/open/format/...), still gated by DENY_MODULES */
+  fullBuiltins?: boolean;
+  /** Extra third-party modules allowed beyond SAFE_STDLIB */
+  allowedImports?: string[];
 }
 
 export interface PythonExecResult {
@@ -40,6 +44,8 @@ export async function bridgeExecPython(params: PythonExecParams): Promise<Python
     timeoutSec: params.timeoutSec ?? 30,
     params: params.params ?? {},
     allowAllImports: params.allowAllImports ?? false,
+    fullBuiltins: params.fullBuiltins ?? false,
+    allowedImports: params.allowedImports ?? [],
   });
 
   return result;

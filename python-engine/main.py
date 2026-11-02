@@ -781,6 +781,143 @@ def _handle_web_fetch(params: dict) -> dict[str, Any]:
     )
 
 
+# ── pip install + import-name discovery ──
+
+# pywin32/COM 附带模块 + 构建工具 —— 不纳入白名单候选
+_SANDBOX_EXCLUDED_IMPORTS = {
+    "pip", "setuptools", "wheel", "pkg_resources",
+    "distutils", "easy_install",
+    "pywin32_system32", "pywin32_bootstrap",
+    "pythoncom", "pywintypes", "comtypes", "PyISAPI_loader", "pythonwin",
+    "adsi", "adodbapi", "isapi", "servicemanager", "mmapfile", "perfmon",
+    "perfmondata", "odbc", "dde", "exchange", "internet", "axcontrol",
+    "axdebug", "axscript", "bits", "directsound", "ifilter", "mapi",
+    "propsys", "shell", "timer", "taskscheduler", "winxpgui",
+    "win32uiole", "win32comext",
+}
+
+
+def _filter_imports(modules) -> set:
+    """过滤掉 pywin32/COM/私有/mypyc 模块。"""
+    return {
+        m for m in modules
+        if m not in _SANDBOX_EXCLUDED_IMPORTS
+        and not m.startswith("win32")
+        and "__mypyc" not in m
+        and not m.startswith("_")
+    }
+
+
+def _all_imports() -> set:
+    """返回环境中全部已装第三方库的 top-level import 名（含依赖）。"""
+    from importlib.metadata import packages_distributions
+    return _filter_imports(packages_distributions().keys())
+
+
+def _top_level_imports() -> set:
+    """返回顶层包（不被任何已装包依赖）的 top-level import 名集合。
+
+    依赖图 + PEP 503 规范化名。pip_install 用它做装前/装后 diff，避免把
+    新装库的传递依赖也写进白名单。
+    """
+    from importlib.metadata import distributions, packages_distributions
+    from packaging.requirements import Requirement
+    from packaging.utils import canonicalize_name
+
+    deps: dict[str, set] = {}
+    for d in distributions():
+        name = canonicalize_name(d.metadata.get("Name", "") or d.name)
+        dep: set = set()
+        for r in (d.requires or []):
+            try:
+                dep.add(canonicalize_name(Requirement(r).name))
+            except Exception:
+                pass
+        deps[name] = dep
+
+    all_dists = set(deps)
+    depended: set = set()
+    for ds in deps.values():
+        for x in ds:
+            if x in all_dists:
+                depended.add(x)
+    top_dists = all_dists - depended  # 顶层包（不被任何包依赖）
+
+    dist_map = packages_distributions()
+    top_imports = {
+        m for m, names in dist_map.items()
+        if any(canonicalize_name(n) in top_dists for n in names)
+    }
+    return _filter_imports(top_imports)
+
+
+def _handle_pip_install(params: dict) -> dict[str, Any]:
+    """Install Python packages into the same interpreter that runs execute_code.
+
+    Installs via ``sys.executable -m pip install``, then diffs
+    ``importlib.metadata.packages_distributions()`` before/after to report the
+    real top-level import names (e.g. Pillow→PIL, python-docx→docx) so the
+    frontend can add them to the code-agent whitelist.
+    """
+    import sys as _sys
+    import subprocess
+
+    raw = params.get("packages", params.get("package", ""))
+    if isinstance(raw, str):
+        pkgs = [p for p in raw.replace(",", " ").split() if p]
+    elif isinstance(raw, list):
+        pkgs = [str(p).strip() for p in raw if str(p).strip()]
+    else:
+        pkgs = []
+    if not pkgs:
+        return {"success": False, "error": "packages is required", "installed_modules": [], "output": ""}
+
+    try:
+        before = _top_level_imports()
+    except Exception as e:
+        return {"success": False, "error": f"importlib.metadata unavailable: {e}", "installed_modules": [], "output": ""}
+
+    cmd = [_sys.executable, "-m", "pip", "install", *pkgs]
+    try:
+        proc = subprocess.run(cmd, capture_output=True, text=True, timeout=600)
+    except subprocess.TimeoutExpired:
+        return {"success": False, "error": "pip install timed out after 600s", "installed_modules": [], "output": ""}
+    except Exception as e:
+        return {"success": False, "error": f"pip install failed: {e}", "installed_modules": [], "output": ""}
+
+    new_modules: list[str] = []
+    if proc.returncode == 0:
+        try:
+            after = _top_level_imports()
+            new_modules = sorted(after - before)
+        except Exception:
+            new_modules = []
+
+    output = ((proc.stdout or "") + (proc.stderr or ""))[-4000:]
+    error = "" if proc.returncode == 0 else ((proc.stderr or proc.stdout or "pip install failed"))[-1000:]
+    return {
+        "success": proc.returncode == 0,
+        "output": output,
+        "error": error,
+        "installed_modules": new_modules,
+        "packages": pkgs,
+    }
+
+
+def _handle_list_packages(_params: dict) -> dict[str, Any]:
+    """List all installed third-party top-level import names (including deps).
+
+    Returns everything importable so the settings page can (a) show accurate
+    installed/not-installed state and (b) let the user whitelist any installed
+    module — including one that is only present as a transitive dependency.
+    """
+    try:
+        modules = sorted(_all_imports())
+        return {"modules": modules, "count": len(modules)}
+    except Exception as e:
+        return {"modules": [], "count": 0, "error": str(e)}
+
+
 TOOL_MAP: dict[str, Callable[[dict], dict[str, Any]]] = {
     "uia_get_interactive": _handle_uia_get_interactive,
     "uia_click":           _handle_uia_click,
@@ -840,6 +977,9 @@ TOOL_MAP: dict[str, Callable[[dict], dict[str, Any]]] = {
     # Web search (DuckDuckGo + page fetch)
     "web_search":          _handle_web_search,
     "web_fetch":           _handle_web_fetch,
+    # pip install + import-name discovery (registers new modules into whitelist)
+    "pip_install":         _handle_pip_install,
+    "list_packages":       _handle_list_packages,
     # Pre-warm (no-op, just confirms engine is alive)
     "prewarm":             lambda _params: {"status": "ready"},
     # Browser connection status (extension + browser engine)

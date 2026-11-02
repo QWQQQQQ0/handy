@@ -4,12 +4,38 @@ import type { SkillResult, ToolDefinition } from '@/types/skill';
 import type { Skill, SkillTool, ToolContext } from './skill';
 import { toolToOpenAI } from './skill';
 import type { ISkillExecutor } from '@/interfaces/skill-executor';
-import { applyCoordinateScale } from '@/utils/coordinate-scale';
+import { applyCoordinateScale, getScreenshotScale } from '@/utils/coordinate-scale';
+import {
+  VisualContext,
+  applyFrameToArgs,
+  restoreEchoArgs,
+  type VisualFrame,
+} from '@/utils/visual-context';
+import { compressImage } from '@/utils/image';
+
+/** 坐标换算覆盖的工具（含拖拽/平滑移动/截图 region） */
+const FRAME_TOOLS = new Set([
+  'desktop_click', 'desktop_double_click', 'desktop_right_click', 'desktop_middle_click',
+  'desktop_scroll', 'desktop_move_mouse', 'desktop_mouse_down', 'desktop_mouse_up',
+  'desktop_drag', 'desktop_move_cursor',
+  'desktop_screenshot', 'desktop_screenshot_window', 'desktop_screenshot_region',
+]);
+
+/** 执行后会使截图帧失效的工具（界面布局/内容可能变化） */
+const INVALIDATE_FRAME_TOOLS = new Set([
+  'desktop_focus_window', 'desktop_open_app', 'request_user_input',
+]);
 
 export class SkillExecutor implements ISkillExecutor {
   private skills: Map<string, Skill> = new Map();
   private toolToSkill: Map<string, Skill> = new Map();
   disabledTools: Set<string> = new Set();
+
+  /**
+   * 截图帧上下文 — 坐标换算的唯一真相。
+   * LLM 坐标空间 = 最近一张定位截图的像素空间，换算在 executeToolCall 边界统一完成。
+   */
+  readonly visualContext = new VisualContext();
 
   /** Legacy tool names → unified replacements (transparent to LLM, for backward compat) */
   private static LEGACY_MAP: Record<string, string> = {
@@ -85,10 +111,24 @@ export class SkillExecutor implements ISkillExecutor {
     // 坐标还原需要修改 params，必须先拷贝
     const mutableParams = { ...params };
 
-    // 平台级坐标还原：executor 自动处理，skill 不感知
-    if (ctx?.scale) {
+    // ── 坐标还原中间件（所有执行路径必经） ──
+    // LLM 坐标空间 = 最近一张定位截图（VisualFrame）的像素空间，
+    // 在此统一换算到屏幕绝对坐标，skill 与调用方不感知。
+    // 执行前快照 LLM 原始坐标，执行后回显还原（restoreEchoArgs）。
+    const frame = this.resolveFrame(ctx);
+    let echoSnapshot: Record<string, unknown> | null = null;
+    if (frame && FRAME_TOOLS.has(toolName) && !ctx?.screenCoords) {
+      echoSnapshot = { ...mutableParams };
+      applyFrameToArgs(mutableParams, toolName, frame);
+      // 注入 scale 给 desktop.ts 的 captureRegionAround（验证截图 1:1 映射 LLM 坐标空间）
+      if (!('_scale_x' in mutableParams)) {
+        mutableParams['_scale_x'] = frame.scaleX;
+        mutableParams['_scale_y'] = frame.scaleY;
+      }
+    } else if (ctx?.scale && !ctx?.screenCoords) {
+      // 旧调用方显式传 scale 的兼容路径
+      echoSnapshot = { ...mutableParams };
       applyCoordinateScale(mutableParams, toolName, ctx.scale);
-      // 注入 scale 给 desktop.ts 的 captureRegionAround（区域验证截图）
       if (!('_scale_x' in mutableParams)) {
         mutableParams['_scale_x'] = ctx.scale.scaleX;
         mutableParams['_scale_y'] = ctx.scale.scaleY;
@@ -122,11 +162,93 @@ export class SkillExecutor implements ISkillExecutor {
         } else {
           console.warn(`[executor] ◀ ${toolName} ✗ ${duration}ms — ${result.message}`);
         }
+        await this.postProcess(mappedName, result, echoSnapshot);
         return result;
       }
     }
     console.warn(`[executor] ◀ ${toolName} ✗ — no skill handles this tool`);
     return { success: false, message: `No enabled skill handles tool: ${toolName}` };
+  }
+
+  /** 解析当前坐标帧：优先 VisualFrame，兼容旧调用方显式传的 scale（合成全屏帧） */
+  private resolveFrame(ctx?: ToolContext): VisualFrame | null {
+    const frame = this.visualContext.frame;
+    if (frame) return frame;
+    const s = ctx?.scale;
+    if (s && (s.scaleX !== 1 || s.scaleY !== 1)) {
+      return { scaleX: s.scaleX, scaleY: s.scaleY, origin: { x: 0, y: 0 }, source: 'fullscreen' };
+    }
+    return null;
+  }
+
+  /**
+   * 工具执行后处理：
+   *   1. 截图结果统一压缩 + 登记 VisualFrame（坐标换算的唯一真相）
+   *   2. 返回值坐标回显还原为 LLM 原始值
+   *   3. 界面可能变化的工具 → 帧失效
+   */
+  private async postProcess(
+    mappedName: string,
+    result: SkillResult,
+    echoSnapshot: Record<string, unknown> | null,
+  ): Promise<void> {
+    if (!result.success || !result.data) return;
+
+    if (mappedName === 'desktop_screenshot') {
+      await this.compressAndRegisterFrame(result.data);
+    }
+    if (echoSnapshot) {
+      restoreEchoArgs(result.data, echoSnapshot, mappedName);
+    }
+    if (INVALIDATE_FRAME_TOOLS.has(mappedName)) {
+      this.visualContext.invalidate(`${mappedName} executed`);
+    }
+  }
+
+  /** 截图压缩（所有执行路径共用） + 登记 VisualFrame + 附加 image_meta */
+  private async compressAndRegisterFrame(data: Record<string, unknown>): Promise<void> {
+    const imageData = data['image_data'];
+    if (typeof imageData !== 'string' || imageData.length === 0) return;
+    try {
+      const dataUrl = imageData.startsWith('data:') ? imageData : `data:image/bmp;base64,${imageData}`;
+      const compressed = await compressImage(dataUrl, 1024, 0.45);
+      if (!compressed?.dataUrl) return;
+      data['image_data'] = compressed.dataUrl;
+      data['format'] = 'jpeg';
+
+      const scale = getScreenshotScale(compressed);
+      if (!scale) return; // 缺少尺寸信息（非浏览器环境直传），无法登记帧
+
+      // 画面原点：region 截图 = 裁剪区左上角；窗口截图 = 窗口左上角；全屏 = (0,0)
+      const region = data['region'] as { left?: number; top?: number } | undefined;
+      const bounds = data['window_bounds'] as { x?: number; y?: number } | undefined;
+      const source: VisualFrame['source'] = region
+        ? 'region'
+        : (bounds || data['hwnd']) ? 'window' : 'fullscreen';
+      const origin = {
+        x: Math.round(region?.left ?? bounds?.x ?? 0),
+        y: Math.round(region?.top ?? bounds?.y ?? 0),
+      };
+
+      const frame: VisualFrame = {
+        scaleX: scale.scaleX,
+        scaleY: scale.scaleY,
+        origin,
+        source,
+        originalWidth: compressed.originalWidth,
+        originalHeight: compressed.originalHeight,
+        compressedWidth: compressed.compressedWidth,
+        compressedHeight: compressed.compressedHeight,
+      };
+      this.visualContext.setFrame(frame);
+
+      data['image_meta'] = {
+        ...frame,
+        hint: `Image ${compressed.compressedWidth}×${compressed.compressedHeight}px (screen ${compressed.originalWidth}×${compressed.originalHeight}px, origin ${origin.x},${origin.y}). Coordinates read from this image are automatically converted to screen coordinates — just report positions in this image's pixel space.`,
+      };
+    } catch (e) {
+      console.warn('[executor] screenshot compress/register failed:', e);
+    }
   }
 
   buildToolsForLLM(only?: Set<string> | string[]): Record<string, unknown>[] {

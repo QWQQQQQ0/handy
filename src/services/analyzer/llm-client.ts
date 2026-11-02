@@ -2,7 +2,7 @@
 
 import type { IModelService } from '@/interfaces/model-service';
 import type { ProviderConfig } from '@/types/provider';
-import type { LLMAnalysisResult } from './types';
+import type { LLMAnalysisResult, ParsedRefineResponse, ParsedTemplatePayload } from './types';
 import { ModelScenario } from '@/services/llm-gateway/gateway';
 
 /**
@@ -172,26 +172,86 @@ export function parseLLMResponse(response: string): LLMAnalysisResult {
 }
 
 /**
- * 解析 refine 响应（简化的模板结构，无 pattern/dataFlow）
+ * 将 LLM 返回的 refine JSON 规范化为 ParsedRefineResponse
+ * - template：优先 obj.template，兼容旧扁平结构（顶层 steps）
+ * - intent：显式值优先，缺失/非法时按有无可用 template 推断
+ * - 冲突覆盖：intent=chat 但带 template → 丢弃（聊天轮绝不改模板）
+ *           intent=modify 但 template 无效 → template 留空（下游降级为 chat）
  */
-export function parseSimpleTemplateResponse(response: string): {
-  name?: string;
-  description?: string;
-  parameters: Array<{ name: string; description?: string; type?: string; required?: boolean; label?: string; default?: unknown }>;
-  steps: Array<{ action?: string; description?: string; target?: { semantic?: { role: string; name: string }; path?: string; coordinate?: { x: number | string; y: number | string } }; waitBefore?: number; params?: Record<string, unknown>; control?: { type: string; over?: string; variable?: string; body?: string[] } }>;
-} {
+function normalizeRefineResponse(obj: Record<string, unknown>): ParsedRefineResponse {
+  // template 提取
+  let template: ParsedTemplatePayload | undefined;
+  const rawTemplate = obj.template;
+  if (rawTemplate && typeof rawTemplate === 'object' && !Array.isArray(rawTemplate)) {
+    const t = rawTemplate as Record<string, unknown>;
+    template = {
+      name: typeof t.name === 'string' ? t.name : undefined,
+      description: typeof t.description === 'string' ? t.description : undefined,
+      parameters: Array.isArray(t.parameters) ? (t.parameters as ParsedTemplatePayload['parameters']) : [],
+      steps: Array.isArray(t.steps) ? (t.steps as ParsedTemplatePayload['steps']) : [],
+    };
+  } else if (Array.isArray(obj.steps)) {
+    // 兼容旧扁平结构：顶层 name/description/parameters/steps
+    template = {
+      name: typeof obj.name === 'string' ? obj.name : undefined,
+      description: typeof obj.description === 'string' ? obj.description : undefined,
+      parameters: Array.isArray(obj.parameters) ? (obj.parameters as ParsedTemplatePayload['parameters']) : [],
+      steps: obj.steps as ParsedTemplatePayload['steps'],
+    };
+  }
+
+  const hasUsableTemplate = !!template && template.steps.length > 0;
+
+  // intent 解析
+  const rawIntent = typeof obj.intent === 'string' ? obj.intent.toLowerCase() : '';
+  let intent: 'chat' | 'modify';
+  if (rawIntent === 'chat' || rawIntent === 'modify') {
+    intent = rawIntent;
+  } else {
+    intent = hasUsableTemplate ? 'modify' : 'chat';
+  }
+
+  // 冲突覆盖：chat 丢弃 template；modify 无有效 template 则留空（下游降级）
+  if (intent === 'chat' || !hasUsableTemplate) {
+    template = undefined;
+  }
+
+  const rawReply = typeof obj.reply === 'string' ? obj.reply : (typeof obj.response === 'string' ? obj.response : '');
+
+  const strArray = (v: unknown): string[] | undefined =>
+    Array.isArray(v) ? v.filter((s): s is string => typeof s === 'string') : undefined;
+
+  return {
+    intent,
+    reply: rawReply.trim(),
+    template,
+    missing_tools: strArray(obj.missing_tools),
+    added_steps: strArray(obj.added_steps),
+    warnings: strArray(obj.warnings),
+  };
+}
+
+/**
+ * 解析 refine 响应（chat/modify 两态信封：intent + reply + template?）
+ */
+export function parseSimpleTemplateResponse(response: string): ParsedRefineResponse {
   const jsonStr = extractJsonFromResponse(response);
 
-  try { return JSON.parse(jsonStr); } catch { /* fall through */ }
+  try { return normalizeRefineResponse(JSON.parse(jsonStr)); } catch { /* fall through */ }
 
   try {
     const fixed = fixUnescapedQuotes(jsonStr);
-    return JSON.parse(fixed);
+    return normalizeRefineResponse(JSON.parse(fixed));
   } catch { /* fall through */ }
 
   const jsonBlockMatch = response.trim().match(/```(?:json)?\s*\n?([\s\S]*?)\n?\s*```/);
   if (jsonBlockMatch) {
-    try { return JSON.parse(jsonBlockMatch[1].trim()); } catch { /* fall through */ }
+    try { return normalizeRefineResponse(JSON.parse(jsonBlockMatch[1].trim())); } catch { /* fall through */ }
+  }
+
+  // 纯文本降级：模型直接用散文回答（无任何 JSON 块）→ 按 chat 处理，原文即回复
+  if (!/\{[\s\S]*\}/.test(response)) {
+    return { intent: 'chat', reply: response.trim() };
   }
 
   console.error('[UnifiedAnalyzer] refine LLM response parse failed:\n', response);

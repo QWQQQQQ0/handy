@@ -264,7 +264,10 @@ export function MessageInput({ onSend, onAgentSelect, enabled = true, hintText =
     const ta = textareaRef.current;
     if (!ta) return;
     ta.style.height = 'auto';
-    ta.style.height = `${Math.max(minHeight, ta.scrollHeight)}px`;
+    // 限制输入框最大高度为窗口 40%，超出部分内部滚动，避免挤占聊天区
+    const maxHeight = Math.max(minHeight, window.innerHeight * 0.4);
+    const natural = Math.max(minHeight, ta.scrollHeight);
+    ta.style.height = `${Math.min(natural, maxHeight)}px`;
   }, [text, minHeight]);
 
   // Detect @ trigger

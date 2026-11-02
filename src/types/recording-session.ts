@@ -28,6 +28,7 @@ export interface RecordingMetadata {
   generatedTemplate?: AutomationTemplate; // 生成的模板
   dataFlow?: DataFlow;                 // 识别的数据流
   stats?: EventStats;                  // 事件统计
+  preselectedTools?: string[];         // 录制前预选的工具名（生成模板时提供完整 schema）
 
   // 自定义元数据
   [key: string]: unknown;
@@ -90,6 +91,7 @@ export interface RecordingConfig {
   excludeActions?: string[];           // 排除的动作类型
   maxEvents?: number;                  // 最大事件数
   timeout?: number;                    // 超时时间 (ms)
+  preselectedTools?: string[];         // 录制前预选的工具名（生成模板时提供完整 schema）
 }
 
 /**

@@ -8,7 +8,7 @@
  *
  * 结构：
  *   index.ts              — UnifiedAnalyzer 主类 (组合)
- *   types.ts              — LLMAnalysisResult, CoordinatePattern
+ *   types.ts              — LLMAnalysisResult, CoordinatePattern, RefineResult
  *   utils.ts              — median, variance, diffs, getScreenCoord
  *   data-flow.ts          — extractDataFlow + 辅助函数
  *   coord-patterns.ts     — 坐标模式检测、摘要、应用
@@ -34,10 +34,34 @@ import {
 import { buildCombinedPrompt, buildRefinePrompt, type RecordingContext } from './prompt-builder';
 import { callLLM, parseLLMResponse, parseSimpleTemplateResponse } from './llm-client';
 import { detectPatternLocally, generateTemplateLocally } from './template-generator';
-import type { LLMAnalysisResult, CoordinatePattern } from './types';
+import type { LLMAnalysisResult, CoordinatePattern, RefineResult } from './types';
 
 // Re-export types for external consumers
-export type { LLMAnalysisResult, CoordinatePattern } from './types';
+export type { LLMAnalysisResult, CoordinatePattern, RefineResult } from './types';
+
+/**
+ * 转告用户 LLM 报告的三类信息（不产生步骤，仅提醒）：
+ *   missing_tools —— 用户点名但不可用的工具（按规矩明说，不猜参数、不找替代）
+ *   added_steps   —— LLM 自主添加的流程辅助步骤（用户要知情）
+ *   warnings      —— 风险提示
+ */
+function reportNotices(
+  result: { missing_tools?: string[]; added_steps?: string[]; warnings?: string[] },
+  onNotice?: (msg: string) => void,
+): void {
+  if (!onNotice) return;
+  const msgs: string[] = [];
+  if (result.missing_tools?.length) {
+    msgs.push(`⚠️ 以下工具不可用（未勾选或不存在），已跳过：${result.missing_tools.join('、')}。请在工具面板勾选后重新生成。`);
+  }
+  if (result.added_steps?.length) {
+    msgs.push(`ℹ️ 为保证流程顺畅，自动补充了以下步骤：\n${result.added_steps.map(s => `  • ${s}`).join('\n')}`);
+  }
+  if (result.warnings?.length) {
+    msgs.push(...result.warnings.map(w => `⚠️ ${w}`));
+  }
+  if (msgs.length > 0) onNotice(msgs.join('\n'));
+}
 
 /**
  * 校验 llm_call 的 include_screenshots 引用是否有效。
@@ -111,6 +135,7 @@ class UnifiedAnalyzer {
     callbacks?: {
       onReasoning?: (text: string) => void;
       onProgress?: (text: string) => void;
+      onNotice?: (msg: string) => void;
     },
   ): Promise<AutomationTemplate> {
     // 提前提取坐标规律（LLM 调用前后都需要用）
@@ -138,6 +163,9 @@ class UnifiedAnalyzer {
 
     // 解析结果
     const result = parseLLMResponse(response);
+
+    // 转告用户：缺失工具 / 风险提示（这些不产生步骤，只提醒）
+    reportNotices(result, callbacks?.onNotice);
 
     // 后处理：将检测到的坐标规律强制应用到 LLM 输出
     if (coordPatterns.size > 0) {
@@ -199,7 +227,11 @@ class UnifiedAnalyzer {
   }
 
   /**
-   * 多轮对话微调模板
+   * 多轮对话微调模板（chat/modify 两态）
+   *
+   * - chat：用户只是提问/讨论 → 只返回 reply，不碰模板
+   * - modify：用户明确要求修改 → 返回完整新模板 + reply 简述改动
+   *   （reply 为空时兜底合成变更摘要）
    */
   async refine(
     currentTemplate: AutomationTemplate,
@@ -208,9 +240,11 @@ class UnifiedAnalyzer {
     callbacks?: {
       onReasoning?: (text: string) => void;
       onProgress?: (text: string) => void;
+      onNotice?: (msg: string) => void;
     },
     recordingContext?: RecordingContext,
-  ): Promise<AutomationTemplate> {
+    preselectedTools?: Iterable<string>,
+  ): Promise<RefineResult> {
     if (!this.modelService || !this.provider || !this.apiKey) {
       throw new Error('LLM not configured');
     }
@@ -222,55 +256,95 @@ class UnifiedAnalyzer {
       if (s?.width && s?.height) screenSize = s;
     } catch { /* use browser fallback */ }
 
-    const prompt = buildRefinePrompt(currentTemplate, conversationHistory, userMessage, screenSize, recordingContext);
+    const prompt = buildRefinePrompt(
+      currentTemplate,
+      conversationHistory,
+      userMessage,
+      screenSize,
+      recordingContext,
+      preselectedTools,
+    );
 
     console.log('[UnifiedAnalyzer] refine — userMessage:', userMessage);
     const response = await callLLM(this.modelService, this.provider, this.apiKey, prompt, 300000, callbacks);
     console.log('[UnifiedAnalyzer] refine — LLM response length:', response.length);
 
-    const result = parseSimpleTemplateResponse(response);
+    const parsed = parseSimpleTemplateResponse(response);
+    console.log('[UnifiedAnalyzer] refine — intent:', parsed.intent, 'reply length:', parsed.reply.length);
 
-    // 后处理
-    const coordPatterns = detectCoordinatePatternsFromTemplate(currentTemplate);
-    if (coordPatterns.size > 0) {
-      applyCoordinatePatterns(result as LLMAnalysisResult, coordPatterns);
+    // modify 且有可用模板才真正改模板；其余一律按 chat 处理（含 intent=modify 但模板缺失的退化情形）
+    const usable = parsed.intent === 'modify' && parsed.template && parsed.template.steps.length > 0
+      ? parsed.template
+      : undefined;
+
+    if (usable) {
+      // 转告用户：缺失工具 / 自主补充步骤 / 风险提示
+      reportNotices(parsed, callbacks?.onNotice);
+
+      // 后处理（只作用于 steps）
+      const coordPatterns = detectCoordinatePatternsFromTemplate(currentTemplate);
+      if (coordPatterns.size > 0) {
+        applyCoordinatePatterns(usable as unknown as LLMAnalysisResult, coordPatterns);
+      }
+      removeRedundantClicks(usable as unknown as LLMAnalysisResult, screenSize);
+
+      const template: AutomationTemplate = {
+        id: currentTemplate.id,
+        name: usable.name || currentTemplate.name,
+        description: usable.description || currentTemplate.description,
+        version: currentTemplate.version,
+        dataFlow: currentTemplate.dataFlow,
+        parameters: (usable.parameters || currentTemplate.parameters).map(p => ({
+          name: p.name,
+          description: p.description || '',
+          type: (p.type as TemplateParameter['type']) || 'string',
+          required: p.required ?? false,
+        })),
+        steps: (usable.steps || []).map((step, index) => ({
+          id: `step_${index}`,
+          action: step.action || 'click',
+          description: step.description || '',
+          target: step.target ? {
+            semantic: step.target.semantic,
+            path: step.target.path,
+            coordinate: step.target.coordinate,
+          } : undefined,
+          waitBefore: step.waitBefore,
+          params: step.params,
+          control: step.control ? {
+            type: step.control.type as TemplateStep['control'] extends { type: infer T } ? T : never,
+            over: step.control.over,
+            variable: step.control.variable,
+            body: step.control.body,
+          } : undefined,
+        })),
+        createdAt: currentTemplate.createdAt,
+        sourceSession: currentTemplate.sourceSession,
+        llmModel: this.provider?.model,
+      };
+
+      // reply 为空时兜底合成变更摘要
+      const reply = parsed.reply || `已更新模板「${template.name}」，现在共 ${template.steps.length} 步${
+        template.parameters.length > 0 ? `，${template.parameters.length} 个参数` : ''
+      }。${template.description ? `\n\n${template.description}` : ''}`;
+
+      return { intent: 'modify', reply, template };
     }
-    removeRedundantClicks(result as LLMAnalysisResult, screenSize);
 
-    return {
-      id: currentTemplate.id,
-      name: result.name || currentTemplate.name,
-      description: result.description || currentTemplate.description,
-      version: currentTemplate.version,
-      dataFlow: currentTemplate.dataFlow,
-      parameters: (result.parameters || currentTemplate.parameters).map(p => ({
-        name: p.name,
-        description: p.description || '',
-        type: (p.type as TemplateParameter['type']) || 'string',
-        required: p.required ?? false,
-      })),
-      steps: (result.steps || []).map((step, index) => ({
-        id: `step_${index}`,
-        action: step.action || 'click',
-        description: step.description || '',
-        target: step.target ? {
-          semantic: step.target.semantic,
-          path: step.target.path,
-          coordinate: step.target.coordinate,
-        } : undefined,
-        waitBefore: step.waitBefore,
-        params: step.params,
-        control: step.control ? {
-          type: step.control.type as TemplateStep['control'] extends { type: infer T } ? T : never,
-          over: step.control.over,
-          variable: step.control.variable,
-          body: step.control.body,
-        } : undefined,
-      })),
-      createdAt: currentTemplate.createdAt,
-      sourceSession: currentTemplate.sourceSession,
-      llmModel: this.provider?.model,
-    };
+    // ── chat 分支（含 modify 退化：没产出可用模板）──
+    // 不转告 added_steps（没加任何步骤，报了就是假话）；missing_tools/warnings 照常
+    reportNotices({ missing_tools: parsed.missing_tools, warnings: parsed.warnings }, callbacks?.onNotice);
+
+    if (parsed.intent === 'modify') {
+      callbacks?.onNotice?.('⚠️ 本次回复没有可用的模板步骤，模板未做修改，请重试或换个说法。');
+    }
+
+    const reply = parsed.reply
+      || (parsed.intent === 'modify'
+        ? '模型没有返回有效的模板，请重试或换个说法。'
+        : '（模型未返回说明），请换个问法再试。');
+
+    return { intent: 'chat', reply };
   }
 
   /**
@@ -279,6 +353,7 @@ class UnifiedAnalyzer {
   async analyze(session: RecordingSession, callbacks?: {
     onReasoning?: (text: string) => void;
     onProgress?: (text: string) => void;
+    onNotice?: (msg: string) => void;
   }): Promise<AutomationTemplate> {
     // 1. 提取数据流
     const dataFlow = extractDataFlow(session.events);
@@ -303,8 +378,18 @@ class UnifiedAnalyzer {
     }
 
     // 3. 本地回退
+    return this.analyzeLocal(session).template;
+  }
+
+  /**
+   * 本地快速生成模板（无 LLM）："直接重放"入口。
+   * 把录制事件机械转换为模板（线性铺开 / 重复序列包循环），保留实测操作间隔；
+   * 手动插入的步骤（tool_call / llm_call / if / else / endif / goto）按 afterEventId 落位。
+   */
+  analyzeLocal(session: RecordingSession): { template: AutomationTemplate; pattern: DetectedPattern } {
+    const dataFlow = extractDataFlow(session.events);
     const pattern = detectPatternLocally(session, dataFlow);
-    return generateTemplateLocally(session, pattern, dataFlow);
+    return { template: generateTemplateLocally(session, pattern, dataFlow), pattern };
   }
 }
 

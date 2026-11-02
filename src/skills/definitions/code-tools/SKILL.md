@@ -197,7 +197,7 @@ tools:
           description: Regex pattern to search for
         path:
           type: string
-          description: Root directory (default: current)
+          description: 'Root directory (default: current)'
         glob:
           type: string
           description: File filter glob (e.g. "*.ts")
@@ -225,9 +225,44 @@ tools:
           description: Glob pattern (e.g. "**/*.tsx", "src/**/README*")
         path:
           type: string
-          description: Directory to search in (default: current directory)
+          description: 'Directory to search in (default: current directory)'
       required: [pattern]
     returns: '{"files":["matched file path"],"count":number}'
+
+  - name: web_search
+    description: >-
+      Search the web via DuckDuckGo and return title, URL, and snippet for
+      each result. Use this to find current information, documentation, or
+      answers that you don't already know. After getting search results, you
+      may want to call web_fetch on interesting URLs to read full page content.
+    returns: '{"results":[{"title":"page title","url":"page URL","snippet":"text snippet"}],"query":"the search query"}'
+    parameters:
+      type: object
+      properties:
+        query:
+          type: string
+          description: Search query string
+        max_results:
+          type: number
+          description: Maximum number of results (default 10, max 20)
+      required: [query]
+
+  - name: web_fetch
+    description: >-
+      Fetch and extract text content from a URL. Use this after web_search to
+      read a specific page in detail. Returns clean text (HTML tags stripped).
+      Max 50000 chars.
+    returns: '{"url":"the fetched URL","content":"extracted text content (truncated to 50000 chars)","title":"page title","content_length":number}'
+    parameters:
+      type: object
+      properties:
+        url:
+          type: string
+          description: Full URL to fetch (e.g. https://example.com/article)
+        timeout:
+          type: number
+          description: Request timeout in seconds (default 25)
+      required: [url]
 
 x-i18n:
   name_cn: 代码工具
@@ -285,4 +320,10 @@ x-i18n:
     glob_files:
       name_cn: 文件名搜索
       description_cn: 按 glob 模式查找文件
+    web_search:
+      name_cn: 联网搜索
+      description_cn: 通过 DuckDuckGo 搜索网络，返回标题、URL 和摘要。获取结果后可调用 web_fetch 深入阅读。
+    web_fetch:
+      name_cn: 抓取网页
+      description_cn: 从 URL 抓取并提取文本内容，返回清理后的纯文本（最多 50000 字符）。
 ---

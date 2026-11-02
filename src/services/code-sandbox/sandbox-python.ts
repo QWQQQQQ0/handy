@@ -43,6 +43,8 @@ export async function executePython(
       timeoutSec: Math.ceil(timeoutMs / 1000),
       params: context,
       allowAllImports: config?.allowAllImports ?? false,
+      fullBuiltins: config?.fullBuiltins ?? false,
+      allowedImports: config?.allowedImports ?? [],
     });
 
     return {

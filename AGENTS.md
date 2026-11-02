@@ -6,7 +6,7 @@ This version has breaking changes — APIs, conventions, and file structure may 
 
 # Project rules
 
-- When a change affects the project architecture or adds new files, update `docs/PROJECT.md` to keep the architecture documentation in sync.
+- When a change affects the project architecture or adds new files, update `src/docs/PROJECT_TREE.md` to keep the architecture documentation in sync.
 - Static system prompts must not be hardcoded. Place them in `src/config/system-prompts.json` instead.
 
 # Android 构建

@@ -117,7 +117,8 @@ function TestDialog({
       }
       if (skill) {
         executor.register(skill);
-        const r = await executor.executeToolCall(tool.name, params);
+        // 手动测试面板：参数按原样执行（真实屏幕坐标），跳过 VisualFrame 坐标换算
+        const r = await executor.executeToolCall(tool.name, params, { screenCoords: true });
         setResult(r);
       }
     } catch (e) {

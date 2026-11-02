@@ -539,3 +539,79 @@ export async function tryGlob(
 
   return { ok: false, files: [], method: 'error', error: errors.join(' | ') };
 }
+
+// ---------------------------------------------------------------------------
+// Python package install
+// ---------------------------------------------------------------------------
+
+export interface PipInstallResult {
+  success: boolean;
+  packages: string[];
+  installed_modules: string[];
+  output?: string;
+  error?: string;
+}
+
+/**
+ * Install Python packages into the execute_code interpreter via the
+ * python-engine `pip_install` bridge, then auto-register newly discovered
+ * import names into the code-agent whitelist.
+ */
+export async function installPythonPackages(packages: string[]): Promise<PipInstallResult> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const result = await invoke<{
+      success: boolean;
+      output?: string;
+      error?: string;
+      installed_modules?: string[];
+      packages?: string[];
+    }>('pip_install', { packages });
+
+    const installed = result.installed_modules ?? [];
+
+    // 自动把新装的 import 名写入白名单，code agent 立即可用
+    if (result.success && installed.length > 0) {
+      try {
+        const { useSettingsStore } = await import('@/stores/settings-store');
+        const store = useSettingsStore.getState();
+        const existing = new Set(store.pythonImportWhitelist);
+        const added = installed.filter((m) => !existing.has(m));
+        if (added.length > 0) {
+          store.setPythonImportWhitelist([...store.pythonImportWhitelist, ...added]);
+        }
+      } catch { /* 非 React 环境兜底，白名单写入失败不阻断安装结果 */ }
+    }
+
+    return {
+      success: result.success,
+      packages: result.packages ?? packages,
+      installed_modules: installed,
+      output: result.output,
+      error: result.error,
+    };
+  } catch (e) {
+    return {
+      success: false,
+      packages,
+      installed_modules: [],
+      error: e instanceof Error ? e.message : String(e),
+    };
+  }
+}
+
+/**
+ * List installed third-party top-level import names via the python-engine
+ * `list_packages` bridge. Returns [] on failure (e.g. not in Tauri).
+ */
+export async function listPythonPackages(): Promise<string[]> {
+  try {
+    const { invoke } = await import('@tauri-apps/api/core');
+    const result = await invoke<{ modules?: string[] }>('list_packages');
+    console.log('[python-package-meta] list_packages 返回', result.modules?.length ?? 0, '个模块');
+    return result.modules ?? [];
+  } catch (e) {
+    console.warn('[python-package-meta] list_packages 调用失败:', e);
+    return [];
+  }
+}

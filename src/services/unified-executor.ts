@@ -32,6 +32,7 @@ export interface ExecutionOptions {
   verbose?: boolean;                   // 详细日志
   pauseOnError?: boolean;              // 出错时暂停
   stepTimeout?: number;                // 单步超时 (ms)
+  repeat?: number;                     // 整套步骤重复执行次数（默认 1，最小 1）
   onStepStart?: (step: TemplateStep, index: number) => void;
   onStepEnd?: (step: TemplateStep, index: number, success: boolean) => void;
   onError?: (step: TemplateStep, error: Error) => void;
@@ -89,8 +90,14 @@ class UnifiedExecutor {
       // 初始化适配器
       await this.initializeAdapters();
 
-      // 执行步骤
-      await this.executeSteps(template.steps, context, options);
+      // 执行步骤（repeat > 1 时整套步骤重复执行 N 遍，每遍 stepIndex 从 0 重新计）
+      const repeat = Math.max(1, Math.floor(options.repeat ?? 1));
+      for (let r = 0; r < repeat; r++) {
+        if (this.abortController?.signal.aborted) {
+          throw new Error('Execution cancelled');
+        }
+        await this.executeSteps(template.steps, context, options);
+      }
 
       // 完成
       context.status = 'completed';
@@ -996,7 +1003,8 @@ class UnifiedExecutor {
     try {
       const { getBuiltinExecutor } = await import('@/skills/builtin-executor');
       const executor = getBuiltinExecutor();
-      const result = await executor.executeToolCall(toolName, args);
+      // 模板步骤参数是录制时的真实屏幕坐标，跳过 VisualFrame 坐标换算
+      const result = await executor.executeToolCall(toolName, args, { screenCoords: true });
       if (!result?.success) {
         throw new Error(result?.message || `Tool ${toolName} returned failure`);
       }
@@ -1008,7 +1016,7 @@ class UnifiedExecutor {
             const { compressImage } = await import('@/utils/image');
             const rawData = result.data.image_data as string;
             const dataUrl = rawData.startsWith('data:') ? rawData : `data:image/bmp;base64,${rawData}`;
-            const compressed = await compressImage(dataUrl, 1024, 45);
+            const compressed = await compressImage(dataUrl, 1024, 0.45);
             context.variables['_screenshot_' + step.id] = compressed.dataUrl;
             // 过滤掉原始大图数据
             const filteredData = { ...result.data } as Record<string, unknown>;

@@ -59,8 +59,14 @@ export const SkillFail = (message: string, data?: Record<string, unknown>) =>
  * 包含当前截图压缩比例等坐标还原所需信息。
  */
 export interface ToolContext {
-  /** 当前截图的压缩比例（null/undefined = 无缩放，坐标视为原始空间） */
+  /** 当前截图的压缩比例（null/undefined = 无缩放，坐标视为原始空间）。已由 VisualFrame 中间件接管，保留仅为兼容旧调用方 */
   scale?: { scaleX: number; scaleY: number } | null;
   /** 目标窗口句柄（用于避免浮窗遮挡） */
   targetWindowHwnd?: number | null;
+  /**
+   * true = 参数已是屏幕绝对坐标（程序化调用：工作流回放、缓存回放、恢复链等），
+   * 跳过 VisualFrame 坐标换算。LLM 工具调用不要设置此项 —— LLM 坐标
+   * 是截图图片空间，需要 executor 自动换算。
+   */
+  screenCoords?: boolean;
 }

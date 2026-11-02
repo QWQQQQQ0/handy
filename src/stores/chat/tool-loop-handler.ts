@@ -234,6 +234,9 @@ interface AgentCallContext {
   executor: unknown;
   persistedMsgIds: Set<string>;
   agentName?: string;
+  provider: Record<string, unknown>;
+  apiKey: string;
+  password?: string;
 }
 
 /**
@@ -244,6 +247,7 @@ async function handleAgentCall(ctx: AgentCallContext): Promise<boolean> {
   const {
     set, get, agentCall, toolCallsForAssistant, roundAssistantId, roundText,
     conversationId, abortController, db, executor, persistedMsgIds,
+    provider, apiKey, password,
   } = ctx;
 
   // 标记本轮 assistant 消息完成
@@ -481,6 +485,9 @@ async function handleAgentCall(ctx: AgentCallContext): Promise<boolean> {
       content: Object.keys(agentArgs).length > 0
         ? `[参数: ${JSON.stringify(agentArgs)}]\n${agentReason || ''}`
         : agentReason,
+      provider,
+      apiKey,
+      password,
       signal: abortController.signal,
       messages: agentMessages,
       onConfirm: (command: string) => {
@@ -579,6 +586,17 @@ async function handleAgentCall(ctx: AgentCallContext): Promise<boolean> {
   set((s) => {
     s.messages = [...(s.messages as ChatMessage[]), foldedMsg, toolResultMsg];
   });
+
+  // 持久化 request_agent 的 tool 结果消息（非 _agentInternal，需单独写入）。
+  // 否则第二轮对话 reload 时 tool_result 丢失，assistant 的 tool_use(request_agent)
+  // 找不到对应 tool_result，Anthropic 报 400。
+  await db.execute(
+    `INSERT INTO messages (id, conversation_id, role, content, timestamp, tool_call_id, agent_internal, agent_type)
+     VALUES (?, ?, ?, ?, ?, ?, 0, ?)`,
+    [toolResultMsgId, conversationId, 'tool',
+      typeof toolResultMsg.content === 'string' ? toolResultMsg.content : '',
+      toolResultMsg.timestamp, requestAgentCallId, selectedAgent],
+  );
 
   // Persist internal messages to DB
   const internalMsgs = get().messages.filter(m => m._agentInternal && !persistedMsgIds.has(m.id));
@@ -746,8 +764,14 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
     let calls: Array<{ id?: string; function?: { name?: string; arguments?: string } }> = [];
     try { calls = JSON.parse(toolCallJson); } catch { break; }
 
+    // 归一化 id：确保每条 tool call 有唯一 id。request_agent / 重复检测路径都复用此 id，
+    // 避免各处各自 crypto.randomUUID() 造成 assistant tool_use 与 tool_result 的 id 不一致（Anthropic 400）。
+    for (const c of calls) {
+      if (!c.id) c.id = crypto.randomUUID();
+    }
+
     const toolCallsForAssistant = calls.map((c) => ({
-      id: c.id || crypto.randomUUID(),
+      id: c.id!,
       type: 'function' as const,
       function: { name: c.function!.name!, arguments: c.function!.arguments ?? '{}' },
     }));
@@ -758,6 +782,7 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
       const shouldContinue = await handleAgentCall({
         set, get, agentCall, toolCallsForAssistant, roundAssistantId, roundText,
         conversationId, abortController, db, executor, persistedMsgIds, agentName,
+        provider, apiKey, password,
       });
       if (shouldContinue) continue;
       break;
@@ -911,31 +936,24 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
         result = await executor.executeToolCall(toolName, args);
       }
 
-      // ── Screenshot → compress + embed as multimodal ──
+      // ── Screenshot → embed as multimodal（压缩 + 坐标帧登记已在 executor 统一完成） ──
       let screenshotContent: Array<{ type: string; [k: string]: unknown }> | null = null;
-      if (toolName === 'desktop_screenshot' && result.success && result.data) {
-        const imageData = (result.data as Record<string, unknown>)['image_data'] as string | undefined;
-        const imageFormat = (result.data as Record<string, unknown>)['format'] as string | undefined;
-        console.log('[chat-store] Screenshot result:', { hasImageData: !!imageData, imageDataLength: imageData?.length, imageFormat });
+      if (toolName.startsWith('desktop_screenshot') && result.success && result.data) {
+        const data = result.data as Record<string, unknown>;
+        const imageData = data['image_data'] as string | undefined;
+        const metaHint = (data['image_meta'] as { hint?: string } | undefined)?.hint;
+        console.log('[chat-store] Screenshot result:', { hasImageData: !!imageData, imageDataLength: imageData?.length });
         if (imageData) {
-          try {
-            const { compressImage } = await import('@/utils/image');
-            const dataUrl = imageData.startsWith('data:') ? imageData : `data:image/bmp;base64,${imageData}`;
-            const compressed = await compressImage(dataUrl, 1024, 0.45);
-            screenshotContent = [
-              { type: 'text', text: '截图结果。请分析截图中的内容（选中的单元格、文本、位置等），然后调用相应的工具进行操作。' },
-              { type: 'image_url', image_url: { url: compressed.dataUrl } },
-            ];
-            console.log('[chat-store] Screenshot compressed for tool message:', { compressedSize: compressed?.dataUrl?.length });
-          } catch (e) {
-            console.warn('[chat-store] Screenshot compression failed:', e);
-          }
+          screenshotContent = [
+            { type: 'text', text: `截图结果。${metaHint ? metaHint + ' ' : ''}请分析截图中的内容（选中的单元格、文本、位置等），然后调用相应的工具进行操作。` },
+            { type: 'image_url', image_url: { url: imageData } },
+          ];
         }
       }
 
       // Store tool result
       const toolResultMsgId = crypto.randomUUID();
-      const filteredResult = toolName === 'desktop_screenshot' && result.success && result.data
+      const filteredResult = toolName.startsWith('desktop_screenshot') && result.success && result.data
         ? { ...result, data: { ...result.data as Record<string, unknown>, image_data: '[image data omitted]' } }
         : result;
       const rawContent = JSON.stringify(filteredResult);
@@ -974,7 +992,7 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
   for (const am of newAssistantMsgs) {
     await db.execute(
       'INSERT INTO messages (id, conversation_id, role, content, timestamp, reasoning_content, tool_calls, agent_internal, agent_type) VALUES (?, ?, ?, ?, ?, ?, ?, 0, \'\')',
-      [am.id, conversationId, 'assistant', typeof am.content === 'string' ? am.content : '', new Date().toISOString(), am.reasoning_content ?? null, am.toolCalls ? JSON.stringify(am.toolCalls) : null],
+      [am.id, conversationId, 'assistant', typeof am.content === 'string' ? am.content : '', am.timestamp, am.reasoning_content ?? null, am.toolCalls ? JSON.stringify(am.toolCalls) : null],
     );
   }
 }

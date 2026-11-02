@@ -121,7 +121,8 @@ export function TestDialog({ skillId, tool, onClose, isBuiltin }: { skillId: str
       let r;
       if (isBuiltin) {
         const executor = getBuiltinExecutor();
-        r = await executor.executeToolCall(tool.name, params);
+        // 手动测试面板：参数按原样执行（真实屏幕坐标），跳过 VisualFrame 坐标换算
+        r = await executor.executeToolCall(tool.name, params, { screenCoords: true });
       } else {
         const configs = useSkillStore.getState().allConfigs;
         const cfg = configs.find((c) => c.id === skillId);
@@ -331,7 +332,7 @@ export function GenerateSkillDialog({ onClose, onGenerated }: { onClose: () => v
         goal: prompt,
         provider: config,
         apiKey,
-        maxTurns: 20,
+        maxTurns: 40,
         toolFilter,
         customSystemPrompt: systemPrompts.skillGeneratorAgent,
         onConfirm: async (command) => {
@@ -356,6 +357,11 @@ export function GenerateSkillDialog({ onClose, onGenerated }: { onClose: () => v
           return values;
         },
       });
+
+      // 生成失败（如跑满 maxTurns 未 finalize）→ 直接暴露真实原因，避免误报 frontmatter 缺失
+      if (!result.success) {
+        throw new Error(result.error || 'Skill 生成失败：Agent 未完成任务');
+      }
 
       // 提取 SKILL.md 文本：优先 finalize 的 summary，其次 lastResponseText / 最后成功工具结果
       let text = (result.summary || result.lastResponseText || result.lastSuccessfulToolResult || '').trim();

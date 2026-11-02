@@ -9,8 +9,6 @@ import type { TaskTreeRow } from '@/db/types';
 import type { ISkillExecutor } from '@/interfaces/skill-executor';
 import type { ToolContext } from '@/skills/skill';
 import type { ProviderConfig } from '@/types/provider';
-import { getScreenshotScale } from '@/utils/coordinate-scale';
-import { compressImage } from '@/utils/image';
 import { truncateToolResult } from '@/utils/content';
 import { getTaskTools, getTaskToolDef, getTaskToolDefs } from './tools';
 import { buildTaskContext } from './context-builder';
@@ -35,8 +33,8 @@ export interface TaskAgentResult {
 export type AgentProgressEvent =
   | { type: 'llm_thinking'; text: string; reasoning?: string; turn: number }
   | { type: 'stream_chunk'; text: string; reasoning?: string; turn: number }
-  | { type: 'tool_start'; name: string; args: Record<string, unknown>; turn: number }
-  | { type: 'tool_end'; name: string; success: boolean; message?: string; turn: number }
+  | { type: 'tool_start'; name: string; args: Record<string, unknown>; turn: number; id?: string }
+  | { type: 'tool_end'; name: string; success: boolean; message?: string; turn: number; id?: string }
   | { type: 'turn_start'; turn: number; maxTurns: number }
   | { type: 'agent_done'; success: boolean; turn: number };
 
@@ -86,6 +84,7 @@ export class TaskAgentRunner {
     let lastResponseText: string | undefined;  // 捕获最后一条助手消息的文本内容
     let lastSuccessfulToolResult: string | undefined;  // 捕获最后一个成功工具的返回消息（用于错误时保留部分结果）
     const executedTools: string[] = [];  // 收集已执行的工具名（用于超时时的摘要）
+    let noToolCallStreak = 0;  // 连续纯文本（无工具调用）轮次计数，用于提前终止无法继续的模型
 
     await this.taskDB.assignAgent(taskId, agentId, agentType as never);
     await this.taskDB.updateStatus(taskId, this.statusForAgent(agentType) as never);
@@ -206,9 +205,8 @@ export class TaskAgentRunner {
     }
     messages.push({ role: 'user', content: initialContent.length === 1 ? initialContent[0].text : initialContent });
 
-    // 任务级坐标上下文
-    let toolCtx: ToolContext = {
-      scale: null,
+    // 任务级窗口上下文（坐标换算由 SkillExecutor 的 VisualFrame 中间件统一处理）
+    const toolCtx: ToolContext = {
       targetWindowHwnd: task.target_window_hwnd,
     };
 
@@ -258,6 +256,21 @@ export class TaskAgentRunner {
           : agentType === 'code' ? AgentEndpoint.codeAgent
           : agentType === 'free' ? AgentEndpoint.freeAgent
           : AgentEndpoint.desktopAutomation;
+
+        // 调试日志：打印本轮发送给 LLM 的原始消息结构（OpenAI 格式）
+        console.log('[TaskRunner] 📤 本轮消息结构:', JSON.stringify(
+          messages.map((m: any, i) => ({
+            idx: i,
+            role: m.role,
+            toolCalls: m.toolCalls?.map((tc: any) => tc.id),
+            toolCallId: m.toolCallId,
+            contentPreview: typeof m.content === 'string'
+              ? m.content.substring(0, 60)
+              : Array.isArray(m.content)
+                ? `[${m.content.map((p: any) => p.type).join(',')}]`
+                : '[null]',
+          })),
+        ));
 
         const stream = apiStreamCompat(
           endpoint,
@@ -315,9 +328,19 @@ export class TaskAgentRunner {
         if (/done|完成|成功|finished|complete/i.test(responseText)) {
           taskCompleted = true;
           lastResponseText = responseText || undefined;
+          break;
         }
-        break;
+        // 思考模型可能只输出了分析文本（未产出工具调用）。回喂文本并追加引导，让下一轮产出工具调用或 finalize。
+        messages.push({ role: 'assistant', content: responseText || null, reasoning_content: reasoningText || undefined });
+        messages.push({ role: 'user', content: '请继续执行：调用工具完成剩余步骤，最后用 finalize（或对应的 *_done 工具）提交结果。不要只输出文字说明。' });
+        noToolCallStreak++;
+        if (noToolCallStreak >= 3) {
+          console.warn(`[TaskRunner] ✗ agent=${agentId} 连续 ${noToolCallStreak} 轮纯文本无工具调用，提前终止`);
+          break;
+        }
+        continue;
       }
+      noToolCallStreak = 0;
 
       console.log(`[TaskRunner] turn=${turn} 工具调用: ${toolCalls.map(tc => tc.name).join(', ')}`);
 
@@ -351,19 +374,19 @@ export class TaskAgentRunner {
           const summary = loaded.length > 0
             ? `已加载 ${loaded.length} 个工具的完整定义：${loaded.map((t: any) => t.function.name).join(', ')}。现在可以直接调用这些工具了。`
             : `未找到工具：${requestedTools.join(', ')}。请检查工具名称是否正确，可从菜单中确认。`;
-          onProgress?.({ type: 'tool_start', name: tc.name, args: tc.args, turn });
+          onProgress?.({ type: 'tool_start', name: tc.name, args: tc.args, turn, id: tc.id });
           const rawGatekeeper = JSON.stringify({ success: true, message: summary });
           const gk = truncateToolResult(tc.name, rawGatekeeper);
           messages.push({ role: 'tool', toolCallId: tc.id, content: gk.toolContent });
           // fullUserMessage 已废弃
-          onProgress?.({ type: 'tool_end', name: tc.name, success: true, message: summary, turn });
+          onProgress?.({ type: 'tool_end', name: tc.name, success: true, message: summary, turn, id: tc.id });
           console.log(`[TaskRunner] 🔍 tool_detail: requested=${requestedTools.length} loaded=${loaded.length} totalActive=${tools.length}`);
           continue;
         }
 
-        onProgress?.({ type: 'tool_start', name: tc.name, args: tc.args, turn });
+        onProgress?.({ type: 'tool_start', name: tc.name, args: tc.args, turn, id: tc.id });
         const result = await this.executeTool(tc.name, tc.args, taskId, agentId, turn, toolCtx);
-        onProgress?.({ type: 'tool_end', name: tc.name, success: result.success, message: result.message, turn });
+        onProgress?.({ type: 'tool_end', name: tc.name, success: result.success, message: result.message, turn, id: tc.id });
 
         // 捕获最后一个成功工具的返回消息（出错时可用于保留部分结果）
         if (result.success && result.message) {
@@ -381,26 +404,25 @@ export class TaskAgentRunner {
           shouldBreak = true;
         }
 
-        // desktop_screenshot 特殊处理：压缩 + 坐标 scale + 注入多模态消息
+        // desktop_screenshot 特殊处理：注入多模态消息（压缩 + 坐标帧登记已在 executor 统一完成）
         if (tc.name === 'desktop_screenshot' && result.success && result.data?.image_data) {
-          try {
-            const imageData = result.data.image_data as string;
-            const imageFormat = (result.data as Record<string, unknown>)['format'] as string | undefined;
-            const dataUrl = imageData.startsWith('data:') ? imageData : `data:image/${imageFormat || 'bmp'};base64,${imageData}`;
-            const compressed = await compressImage(dataUrl, 1024, 45);
-            toolCtx = { scale: getScreenshotScale(compressed), targetWindowHwnd: toolCtx.targetWindowHwnd };
-            // 清理旧截图避免内存膨胀
-            stripOldScreenshots(messages);
-            messages.push({
-              role: 'user',
-              content: [
-                { type: 'image_url', image_url: { url: compressed.dataUrl } },
-                { type: 'text', text: '这是当前屏幕截图。请分析截图内容，然后继续执行任务。' },
-              ],
-            });
-          } catch {
-            toolCtx = { scale: null, targetWindowHwnd: toolCtx.targetWindowHwnd };
-          }
+          const imageData = result.data.image_data as string;
+          const metaHint = (result.data['image_meta'] as { hint?: string } | undefined)?.hint;
+          // 清理旧截图避免内存膨胀
+          stripOldScreenshots(messages);
+          // 先补 tool_result，否则 assistant 的 tool_use(desktop_screenshot) 缺少对应 tool_result → Anthropic 400
+          messages.push({
+            role: 'tool',
+            toolCallId: tc.id,
+            content: JSON.stringify({ success: true, message: '截图已获取，见下一条用户消息中的图片' }),
+          });
+          messages.push({
+            role: 'user',
+            content: [
+              { type: 'image_url', image_url: { url: imageData } },
+              { type: 'text', text: `这是当前屏幕截图。${metaHint ? metaHint + ' ' : ''}请分析截图内容，然后继续执行任务。` },
+            ],
+          });
         } else {
           // 非截图工具：过滤大图片数据后推入消息，超长时截断 + user 消息兜底
           const filteredResult = tc.name === 'desktop_screenshot' && result.data
@@ -421,21 +443,17 @@ export class TaskAgentRunner {
           const targetHwnd = toolCtx.targetWindowHwnd;
 
           if (supportsVisual) {
-            // 多模态模型 → 对任务窗口自动截图
+            // 多模态模型 → 对任务窗口自动截图（压缩 + 坐标帧登记由 executor 统一完成）
             try {
               const screenshotArgs: Record<string, unknown> = {};
               if (targetHwnd) screenshotArgs['window_hwnd'] = targetHwnd;
               const ssResult = await this.skillExecutor.executeToolCall('desktop_screenshot', screenshotArgs, toolCtx);
               if (ssResult.success && ssResult.data?.image_data) {
                 const imageData = ssResult.data.image_data as string;
-                const imageFormat = (ssResult.data as Record<string, unknown>)['format'] as string | undefined;
-                const dataUrl = imageData.startsWith('data:') ? imageData : `data:image/${imageFormat || 'bmp'};base64,${imageData}`;
-                const compressed = await compressImage(dataUrl, 1024, 45);
-                toolCtx = { scale: getScreenshotScale(compressed), targetWindowHwnd: targetHwnd };
                 messages.push({
                   role: 'user',
                   content: [
-                    { type: 'image_url', image_url: { url: compressed.dataUrl } },
+                    { type: 'image_url', image_url: { url: imageData } },
                     { type: 'text', text: '用户已完成操作，这是当前屏幕截图。请分析截图确认界面状态，判断用户操作的实际效果（可能只填了信息，也可能已进入下一步），然后继续执行任务。' },
                   ],
                 });
@@ -596,7 +614,7 @@ export class TaskAgentRunner {
           args = JSON.parse(func['arguments'] as string);
         } catch { /* use empty */ }
         return {
-          id: String(tc['id'] ?? ''),
+          id: String(tc['id'] ?? '') || `call_${crypto.randomUUID().slice(0, 8)}`,
           name: String(func['name'] ?? ''),
           args,
         };

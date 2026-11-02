@@ -311,9 +311,21 @@ function StepList({ steps }: { steps: TemplateStep[] }) {
               </span>
 
               {/* 描述 */}
-              <span className="text-[13px] text-zinc-700 dark:text-zinc-300 flex-1">
+              <span className="text-[13px] text-zinc-700 dark:text-zinc-300 flex-1 truncate">
                 {step.description}
               </span>
+
+              {/* 等待标记：执行此步前的间隔 / wait 步骤时长 */}
+              {step.action === 'wait' && step.params?.duration != null && (
+                <span className="text-[10px] text-amber-600 dark:text-amber-400 shrink-0">
+                  ⏳ {String(step.params.duration)}ms
+                </span>
+              )}
+              {step.action !== 'wait' && step.waitBefore != null && step.waitBefore > 0 && (
+                <span className="text-[10px] text-amber-600 dark:text-amber-400 shrink-0">
+                  ⏳ {step.waitBefore}ms
+                </span>
+              )}
 
               {/* 展开按钮 */}
               <button className="p-1 rounded hover:bg-zinc-200 dark:hover:bg-zinc-700 text-zinc-400">
@@ -336,6 +348,20 @@ function StepList({ steps }: { steps: TemplateStep[] }) {
                       {step.action}
                     </code>
                   </div>
+
+                  {/* 等待 */}
+                  {step.action === 'wait' && step.params?.duration != null && (
+                    <div className="mb-2">
+                      <span className="text-zinc-500">等待时长:</span>{' '}
+                      <span className="ml-2">{String(step.params.duration)}ms</span>
+                    </div>
+                  )}
+                  {step.action !== 'wait' && step.waitBefore != null && (
+                    <div className="mb-2">
+                      <span className="text-zinc-500">执行前等待:</span>{' '}
+                      <span className="ml-2">{step.waitBefore}ms</span>
+                    </div>
+                  )}
 
                   {/* 目标 */}
                   {step.target && (

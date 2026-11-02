@@ -943,6 +943,8 @@ pub async fn exec_python(
     timeout_sec: Option<u64>,
     params: Option<serde_json::Value>,
     allow_all_imports: Option<bool>,
+    full_builtins: Option<bool>,
+    allowed_imports: Option<serde_json::Value>,
 ) -> Result<serde_json::Value, String> {
     bridge_call_async(
         state.bridge.clone(),
@@ -952,7 +954,36 @@ pub async fn exec_python(
             "timeout_sec": timeout_sec.unwrap_or(30),
             "params": params.unwrap_or(serde_json::json!({})),
             "allowAllImports": allow_all_imports.unwrap_or(false),
+            "fullBuiltins": full_builtins.unwrap_or(false),
+            "allowedImports": allowed_imports.unwrap_or(serde_json::json!([])),
         }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn pip_install(
+    state: tauri::State<'_, BridgeState>,
+    packages: Option<serde_json::Value>,
+) -> Result<serde_json::Value, String> {
+    bridge_call_async(
+        state.bridge.clone(),
+        "pip_install".into(),
+        serde_json::json!({
+            "packages": packages.unwrap_or(serde_json::json!([])),
+        }),
+    )
+    .await
+}
+
+#[tauri::command]
+pub async fn list_packages(
+    state: tauri::State<'_, BridgeState>,
+) -> Result<serde_json::Value, String> {
+    bridge_call_async(
+        state.bridge.clone(),
+        "list_packages".into(),
+        serde_json::json!({}),
     )
     .await
 }

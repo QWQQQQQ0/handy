@@ -3,15 +3,19 @@
 import type { RecordingSession, DetectedPattern } from '@/types/recording-session';
 import type { AutomationTemplate, TemplateStep, TemplateParameter } from '@/types/automation-template';
 import type { DataFlow } from '@/types/unified-data';
-import type { SemanticEvent } from '@/types/semantic-event';
+import type { SemanticEvent, ManualStep } from '@/types/semantic-event';
+import { buildMergedTimeline } from './timeline';
 
 // ── Pattern detection ──
+
+/** 噪声事件：鼠标移动轨迹 / 按键抬起等，不可回放也不代表业务动作，生成模板时剔除 */
+const NOISE_ACTIONS = new Set<string>(['hover', 'mouse_move', 'key_up', 'key_down']);
 
 export function detectPatternLocally(
   session: RecordingSession,
   dataFlow: DataFlow | null,
 ): DetectedPattern {
-  const events = session.events;
+  const events = session.events.filter(e => !NOISE_ACTIONS.has(e.action.type));
 
   const loopPattern = detectLoopPattern(events);
   if (loopPattern) return loopPattern;
@@ -36,7 +40,7 @@ function detectLoopPattern(events: SemanticEvent[]): DetectedPattern | null {
   if (events.length < 4) return null;
 
   const significant = events.filter(e => {
-    if (e.action.type === 'key_up') return false;
+    if (NOISE_ACTIONS.has(e.action.type)) return false;
     return true;
   });
 
@@ -188,18 +192,116 @@ function buildActionTarget(event: SemanticEvent): TemplateStep['target'] {
   return target;
 }
 
+// ── 手动插入步骤（tool_call / llm_call / if / else / endif / goto）──
+
 /**
- * 本地生成模板（无需 LLM）
+ * 手动步骤 → 模板步骤。参数形状与 UnifiedExecutor 对齐：
+ * tool_call → params.toolName/arguments，llm_call → params.prompt/multimodal/include_screenshots，
+ * if → step.condition，goto → params.stepId
+ */
+function manualStepToTemplateStep(s: ManualStep): TemplateStep {
+  switch (s.stepType) {
+    case 'tool_call':
+      return {
+        id: `manual_${s.id}`,
+        action: 'tool_call',
+        description: s.description,
+        params: { toolName: s.toolName, arguments: s.toolArgs ?? {} },
+      };
+    case 'llm_call':
+      return {
+        id: `manual_${s.id}`,
+        action: 'llm_call',
+        description: s.description,
+        params: {
+          prompt: s.llmPrompt,
+          multimodal: s.multimodal ?? false,
+          include_screenshots: s.includeScreenshots ?? [],
+        },
+      };
+    case 'if':
+      return {
+        id: `manual_${s.id}`,
+        action: 'if',
+        description: s.description,
+        condition: s.condition,
+      };
+    case 'else':
+      return { id: `manual_${s.id}`, action: 'else', description: s.description };
+    case 'endif':
+      return { id: `manual_${s.id}`, action: 'endif', description: s.description };
+    case 'goto':
+      return {
+        id: `manual_${s.id}`,
+        action: 'goto',
+        description: s.description,
+        params: { stepId: s.gotoStepId },
+      };
+  }
+}
+
+/**
+ * 本地生成模板（无需 LLM）：按合并时间线（buildMergedTimeline）顺序一次性转换为步骤。
+ * 噪声事件（鼠标移动轨迹等）跳过，手动插入步骤原位保留（落位由时间线决定，不再二次插入）。
+ * 循环模式：时间线中属于 loopBody 的事件进循环体；手动步骤按其在时间线中的位置
+ * 落到循环前 / 循环体 / 循环后。
  */
 export function generateTemplateLocally(
   session: RecordingSession,
   pattern: DetectedPattern,
   dataFlow: DataFlow | null,
 ): AutomationTemplate {
-  const events = session.events;
-  const steps: TemplateStep[] = [];
+  const timeline = buildMergedTimeline(session);
+  const loopBody = pattern.type === 'loop' ? pattern.loopBody : undefined;
+  const bodyIds = loopBody ? new Set(loopBody.map(e => e.id)) : null;
 
-  if (pattern.type === 'loop' && pattern.loopBody) {
+  const pre: TemplateStep[] = [];   // 循环前（循环模式）：首个循环体事件之前的手动步骤
+  const body: TemplateStep[] = [];  // 循环体（循环模式）或全部步骤（线性模式）
+  const post: TemplateStep[] = [];  // 循环后（循环模式）：全部循环体事件之后的手动步骤
+
+  let prevEmittedTs: number | undefined;
+  let bodyEmitted = 0;
+  let eventIdx = 0;
+
+  for (const entry of timeline) {
+    if (entry.kind === 'manual') {
+      const step = manualStepToTemplateStep(entry.manual);
+      if (!bodyIds) {
+        body.push(step);
+      } else if (bodyEmitted === 0) {
+        pre.push(step);
+      } else if (bodyEmitted >= bodyIds.size) {
+        post.push(step);
+      } else {
+        body.push(step);
+      }
+      continue;
+    }
+
+    const event = entry.event;
+    // 噪声事件不产生步骤；循环模式下非循环体事件也不产生步骤（重复轮次已折叠进 loop）
+    if (NOISE_ACTIONS.has(event.action.type)) continue;
+    if (bodyIds && !bodyIds.has(event.id)) continue;
+
+    // waitBefore = 与上一个实际产生步骤的事件的时间差（跨噪声事件的空档累计在内）
+    const waitBefore = prevEmittedTs !== undefined ? event.timestamp - prevEmittedTs : 0;
+    prevEmittedTs = event.timestamp;
+
+    body.push({
+      id: bodyIds ? `loop_step_${body.length}` : `step_${eventIdx}`,
+      action: event.action.type,
+      description: getEventDescription(event),
+      target: buildActionTarget(event),
+      waitBefore: waitBefore > 100 ? waitBefore : undefined,
+      params: event.action.params,
+    });
+    eventIdx++;
+    if (bodyIds) bodyEmitted++;
+  }
+
+  const steps: TemplateStep[] = [];
+  if (bodyIds) {
+    steps.push(...pre);
     steps.push({
       id: 'loop_start',
       action: 'loop_start',
@@ -215,39 +317,16 @@ export function generateTemplateLocally(
         body: [],
       },
     });
-
-    for (let i = 0; i < pattern.loopBody.length; i++) {
-      const event = pattern.loopBody[i];
-      const waitBefore = i > 0 ? event.timestamp - pattern.loopBody[i - 1].timestamp : 0;
-      steps.push({
-        id: `loop_step_${i}`,
-        action: event.action.type,
-        description: getEventDescription(event),
-        target: buildActionTarget(event),
-        waitBefore: waitBefore > 100 ? waitBefore : undefined,
-        params: event.action.params,
-      });
-    }
-
+    steps.push(...body);
     steps.push({
       id: 'loop_end',
       action: 'loop_end',
       description: '结束循环',
       control: { type: 'break' },
     });
+    steps.push(...post);
   } else {
-    for (let i = 0; i < events.length; i++) {
-      const event = events[i];
-      const waitBefore = i > 0 ? event.timestamp - events[i - 1].timestamp : 0;
-      steps.push({
-        id: `step_${i}`,
-        action: event.action.type,
-        description: getEventDescription(event),
-        target: buildActionTarget(event),
-        waitBefore: waitBefore > 100 ? waitBefore : undefined,
-        params: event.action.params,
-      });
-    }
+    steps.push(...body);
   }
 
   const parameters: TemplateParameter[] = [];

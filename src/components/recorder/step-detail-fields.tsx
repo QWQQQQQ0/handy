@@ -186,14 +186,27 @@ export function StepDetailFields({
         </div>
       )}
 
-      {/* 等待时间 */}
-      {step.waitBefore !== undefined && (
+      {/* 等待时间（执行此步前的间隔，任何步骤都可设置；wait 步骤用下方"等待时长"） */}
+      {!['wait', 'loop_start', 'loop_end'].includes(step.action) && (
         <div>
           <label className="block text-[10px] text-zinc-500 mb-0.5">等待时间 (ms)</label>
           <input
             type="number"
-            value={step.waitBefore}
+            value={step.waitBefore ?? 0}
             onChange={e => onEditField(step.id, 'waitBefore', parseInt(e.target.value) || 0)}
+            className="w-24 px-2 py-1 text-[12px] rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 outline-none focus:border-blue-500"
+          />
+        </div>
+      )}
+
+      {/* wait 步骤的等待时长 */}
+      {step.action === 'wait' && (
+        <div>
+          <label className="block text-[10px] text-zinc-500 mb-0.5">等待时长 (ms)</label>
+          <input
+            type="number"
+            value={step.params?.duration != null ? Number(step.params.duration) : 1000}
+            onChange={e => onEditField(step.id, 'duration', parseInt(e.target.value) || 0)}
             className="w-24 px-2 py-1 text-[12px] rounded border border-zinc-200 dark:border-zinc-700 bg-zinc-50 dark:bg-zinc-950 outline-none focus:border-blue-500"
           />
         </div>

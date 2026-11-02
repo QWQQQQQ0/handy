@@ -30,7 +30,7 @@ export class AnthropicAdapter implements LLMAdapter {
     const body: Record<string, unknown> = {
       model,
       messages: conversationMessages,
-      max_tokens: 4096,
+      max_tokens: 16000,
       stream: true,
     };
     if (systemMessages.length > 0) {
@@ -40,10 +40,13 @@ export class AnthropicAdapter implements LLMAdapter {
       body['tools'] = convertTools(tools);
     }
 
-    // MiMo thinking models: enable thinking mode
-    if (thinkingMode) {
+    // thinking 模型：true 显式开启；false 显式关闭（DeepSeek 等 thinking 模型不传时默认输出 reasoning）
+    if (thinkingMode === true) {
       body['thinking'] = { type: 'enabled' };
       console.log('[anthropic] 🧠 thinking mode enabled');
+    } else if (thinkingMode === false) {
+      body['thinking'] = { type: 'disabled' };
+      console.log('[anthropic] 🧠 thinking mode disabled');
     }
 
     const controller = new AbortController();
@@ -179,14 +182,32 @@ function convertMessagesForAnthropic(messages: LLMMessage[]): Array<Record<strin
   const result: Array<Record<string, unknown>> = [];
   // Buffer for collecting consecutive tool_result blocks
   let toolResultBuffer: Array<Record<string, unknown>> = [];
+  // tool_use id → 尚未被 tool_result 消费的次数。用于丢弃孤立的 tool_result
+  // （其 tool_use_id 在之前的 assistant 消息中找不到对应 tool_use），避免 API 400。
+  const toolUseIds = new Map<string, number>();
+
+  // 取出缓冲中的合法 tool_result 块（消费 toolUseIds 计数），返回给调用方决定如何合并。
+  function consumeToolResults(): Array<Record<string, unknown>> {
+    const valid: Array<Record<string, unknown>> = [];
+    for (const block of toolResultBuffer) {
+      const id = block['tool_use_id'] as string;
+      if (typeof id !== 'string' || id.length === 0) continue;  // 无 id → 必为孤立
+      const remaining = toolUseIds.get(id) ?? 0;
+      if (remaining <= 0) continue;  // 孤立或已被消费完
+      toolUseIds.set(id, remaining - 1);
+      valid.push(block);
+    }
+    toolResultBuffer = [];
+    return valid;
+  }
 
   function flushToolResults(): void {
-    if (toolResultBuffer.length === 0) return;
+    const valid = consumeToolResults();
+    if (valid.length === 0) return;
     result.push({
       role: 'user',
-      content: toolResultBuffer,
+      content: valid,
     });
-    toolResultBuffer = [];
   }
 
   function buildToolResultBlock(
@@ -259,7 +280,19 @@ function convertMessagesForAnthropic(messages: LLMMessage[]): Array<Record<strin
       continue;
     }
 
-    // Non-tool message: flush buffered tool results first
+    // Non-tool message. 若紧跟缓冲 tool_result 的是 user 消息，把 tool_result 合并进
+    // 同一条 user 消息（Anthropic 要求 user/assistant 严格交替，tool_result 与后续
+    // user 文本连续时必须落在同一 user 消息，否则报 consecutive user 400）。
+    if (m.role === 'user' && toolResultBuffer.length > 0) {
+      const toolResults = consumeToolResults();
+      const userBlocks = Array.isArray(content)
+        ? parseMultimodalParts(content)
+        : [{ type: 'text', text: content?.toString() ?? '' }];
+      result.push({ role: 'user', content: [...toolResults, ...userBlocks] });
+      continue;
+    }
+
+    // 其余非 tool 消息：先 flush 缓冲的 tool_result（作为独立 user 消息）
     flushToolResults();
 
     // Multimodal user/assistant message
@@ -280,13 +313,18 @@ function convertMessagesForAnthropic(messages: LLMMessage[]): Array<Record<strin
         } catch {
           input = {};
         }
+        const toolUseId = String(tc['id'] ?? '');
+        if (!toolUseId) continue;  // 空 id 无法与 tool_result 对应，直接跳过
+        toolUseIds.set(toolUseId, (toolUseIds.get(toolUseId) ?? 0) + 1);
         blocks.push({
           type: 'tool_use',
-          id: tc['id'],
+          id: toolUseId,
           name: func['name'],
           input,
         });
       }
+      // 所有 tool_use 都被跳过且无文本时，跳过整条空 assistant 消息，避免空 content 报错
+      if (blocks.length === 0) continue;
       result.push({ role: 'assistant', content: blocks });
     }
     // Plain text message
@@ -310,6 +348,44 @@ function convertMessagesForAnthropic(messages: LLMMessage[]): Array<Record<strin
         console.warn(
           `[anthropic] ⚠️ 连续相同 role 消息（索引 ${i - 1} 和 ${i}，role="${currRole}"）— 将导致 API 400 错误。` +
           `请检查上游消息组装逻辑。`,
+        );
+      }
+    }
+  }
+
+  // ── 调试日志：打印转换后的消息结构（含 tool_use / tool_result id）──
+  console.log('[anthropic] 📤 转换后消息结构:', JSON.stringify(
+    result.map((m, i) => {
+      const blocks = Array.isArray(m['content'])
+        ? (m['content'] as Array<Record<string, unknown>>).map((b) => ({
+            type: b['type'],
+            ...(b['id'] != null ? { id: b['id'] } : {}),
+            ...(b['tool_use_id'] != null ? { tool_use_id: b['tool_use_id'] } : {}),
+          }))
+        : m['content'];
+      return { idx: i, role: m['role'], blocks };
+    }),
+  ));
+
+  // ── 校验：检测 tool_use 后是否紧跟对应 tool_result ──
+  for (let i = 0; i < result.length - 1; i++) {
+    const blocks = result[i]['content'];
+    if (!Array.isArray(blocks)) continue;
+    const toolUses = (blocks as Array<Record<string, unknown>>).filter((b) => b['type'] === 'tool_use');
+    if (toolUses.length === 0) continue;
+    const nextBlocks = result[i + 1]['content'];
+    const nextToolResultIds = new Set(
+      Array.isArray(nextBlocks)
+        ? (nextBlocks as Array<Record<string, unknown>>)
+            .filter((b) => b['type'] === 'tool_result')
+            .map((b) => b['tool_use_id'])
+        : [],
+    );
+    for (const tu of toolUses) {
+      if (!nextToolResultIds.has(tu['id'])) {
+        console.error(
+          `[anthropic] ❌ tool_use 缺少 tool_result: 消息[${i}] role=${result[i]['role']} tool_use id=${tu['id']} name=${tu['name']}，` +
+          `下一条消息[${i + 1}] role=${result[i + 1]['role']} 不含对应 tool_result`,
         );
       }
     }

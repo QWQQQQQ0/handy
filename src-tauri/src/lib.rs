@@ -101,6 +101,8 @@ pub fn run() {
       commands::bridge::doc_code_exec,
       commands::bridge::web_code_exec,
       commands::bridge::exec_python,
+      commands::bridge::pip_install,
+      commands::bridge::list_packages,
       #[cfg(windows)] commands::capture::capture_region,
       commands::image_process::visual_diff,
       commands::image_process::ocr_text_diff,

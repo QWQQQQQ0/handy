@@ -267,7 +267,12 @@ export class DesktopScreenSkill implements Skill {
         let base64: string;
         if (hwnd && hwnd !== 0) {
           base64 = await this.desktopService.screenshotWindow(hwnd);
-          return { image_data: base64, format: 'bmp', hwnd, note: 'Window screenshot captured' };
+          // 窗口左上角屏幕坐标 — executor 登记 VisualFrame 时作为画面原点（窗口相对 → 绝对）
+          let window_bounds: { x: number; y: number; width: number; height: number } | undefined;
+          try {
+            window_bounds = await this.desktopService.getWindowBounds(Number(hwnd));
+          } catch { /* 获取失败则不带 bounds，executor 按原点 (0,0) 降级 */ }
+          return { image_data: base64, format: 'bmp', hwnd, window_bounds, note: 'Window screenshot captured' };
         }
         base64 = await this.desktopService.screenshot();
         return { image_data: base64, format: 'bmp', note: 'Desktop screenshot captured' };

@@ -21,6 +21,7 @@ import { executeJavaScript } from './sandbox-js';
 import { executeSQL } from './sandbox-sql';
 import { executePython } from './sandbox-python';
 import { executeHTML } from './sandbox-html';
+import { useSettingsStore } from '@/stores/settings-store';
 
 // ---------------------------------------------------------------------------
 // Default config
@@ -40,7 +41,7 @@ const DEFAULT_CONFIG: SandboxConfig = {
 export class CodeSandboxService {
   private _pythonFullAccess = false;
 
-  /** Enable full Python import access (bypass SAFE_MODULES whitelist). */
+  /** Enable "free" Python access: full builtins + any import (DENY_MODULES still blocked). */
   setPythonFullAccess(enabled: boolean): void {
     this._pythonFullAccess = enabled;
   }
@@ -60,9 +61,15 @@ export class CodeSandboxService {
     config?: Partial<SandboxConfig>,
   ): Promise<SandboxResult> {
     const merged: SandboxConfig = { ...DEFAULT_CONFIG, ...config };
-    // Auto-inject allowAllImports when Python full access is enabled
-    if (language === 'python' && this._pythonFullAccess) {
-      merged.allowAllImports = true;
+    if (language === 'python') {
+      if (this._pythonFullAccess) {
+        // free level: full builtins + any import (DENY_MODULES still blocked)
+        merged.allowAllImports = true;
+        merged.fullBuiltins = true;
+      } else {
+        // code level (default): SAFE_STDLIB + user whitelist of pre-installed libs
+        merged.allowedImports = merged.allowedImports ?? useSettingsStore.getState().pythonImportWhitelist;
+      }
     }
 
     switch (language) {

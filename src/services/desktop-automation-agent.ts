@@ -8,7 +8,6 @@ import type { LLMMessage } from '@/types/message';
 import type { ToolContext } from '@/skills/skill';
 import type { WindowInfo } from './desktop-service';
 import { compressImage, type CompressedImage } from '@/utils/image';
-import { getScreenshotScale } from '@/utils/coordinate-scale';
 import { truncateToolResult } from '@/utils/content';
 import type { InteractiveNode, SemanticAction, SemanticAnnotation, UIFingerprint } from '@/types/cache';
 import { matchGoal } from '@/core/skill-resolver';
@@ -225,8 +224,8 @@ export class DesktopAutomationAgent {
     }
     stripOldScreenshots(ctx.messages);
 
-    // ── 任务级坐标上下文（截图后更新，工具调用时自动传递） ──
-    let toolCtx: ToolContext = { scale: null };
+    // 坐标换算由 SkillExecutor 的 VisualFrame 中间件统一处理（见 src/utils/visual-context.ts），
+    // 此处不再维护 toolCtx.scale —— 截图压缩与帧登记都在 executor 边界完成。
 
     let llmAborted = false;
     let taskCompleted = false;
@@ -395,8 +394,8 @@ export class DesktopAutomationAgent {
           console.log(`[Agent]   skipping desktop_list_windows — already have focusedHwnd=${focusedHwnd}`);
           result = { success: true, message: 'Using pre-known window context', data: { windows, count: windows.length } };
         } else {
-          // executor 自动处理坐标还原（通过 toolCtx.scale）
-          result = await this.executeToolCall(tc.name, resolvedArgs, toolCtx);
+          // executor 自动处理坐标还原（VisualFrame 中间件）
+          result = await this.executeToolCall(tc.name, resolvedArgs);
         }
         console.log(`[Agent]   tool ${tc.name} → success=${result.success}${result.message ? `, msg="${result.message.substring(0, 80)}"` : ''}`);
         turnResults.push(result);
@@ -489,32 +488,19 @@ export class DesktopAutomationAgent {
           }
         }
 
-        // 截图结果特殊处理
+        // 截图结果特殊处理（压缩 + 坐标帧登记已在 executor 统一完成，image_data 即压缩图）
         if (tc.name === 'desktop_screenshot' && result.data) {
           const imageData = result.data['image_data'] as string | undefined;
           if (imageData) {
             stripOldScreenshots(ctx.messages);
-            try {
-              const compressed = await compressImage(imageData);
-              // 更新任务级坐标上下文（后续工具调用自动使用此 scale）
-              toolCtx = { scale: getScreenshotScale(compressed) };
-              ctx.messages.push({
-                role: 'user',
-                content: [
-                  { type: 'image_url', image_url: { url: compressed.dataUrl } },
-                  { type: 'text', text: 'Latest screenshot. Continue with the task.' },
-                ],
-              });
-            } catch {
-              toolCtx = { scale: null };
-              ctx.messages.push({
-                role: 'user',
-                content: [
-                  { type: 'image_url', image_url: { url: imageData } },
-                  { type: 'text', text: 'Latest screenshot. Continue with the task.' },
-                ],
-              });
-            }
+            const metaHint = (result.data['image_meta'] as { hint?: string } | undefined)?.hint;
+            ctx.messages.push({
+              role: 'user',
+              content: [
+                { type: 'image_url', image_url: { url: imageData } },
+                { type: 'text', text: `Latest screenshot.${metaHint ? ' ' + metaHint : ''} Continue with the task.` },
+              ],
+            });
           }
         } else {
           const tr = truncateToolResult(tc.name, content);

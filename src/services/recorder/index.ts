@@ -108,6 +108,8 @@ class UnifiedRecorder {
       metadata: {
         userDescription: this.config.description,
         taskType: this.config.taskType ?? 'temporary',
+        // 录制前预选的工具：分析阶段据此向 LLM 提供完整参数 schema
+        preselectedTools: this.config.preselectedTools,
       },
     };
 

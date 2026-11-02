@@ -45,7 +45,7 @@ export function RefinePanel({ messages, loading, reasoning, onSend, placeholder,
         showReasoning
         layout="panel"
         maxHeight={`${maxHeight}px`}
-        inputPlaceholder={placeholder || '微调模板，如：把第3步改为语义定位...'}
+        inputPlaceholder={placeholder || '提问或修改模板，如：第3步为什么用坐标？ / 把第3步改为语义定位'}
         allowStop={false}
         header={
           <div className="flex items-center gap-1.5 px-3 py-1.5 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 shrink-0">

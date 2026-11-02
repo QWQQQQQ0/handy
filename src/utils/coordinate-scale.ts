@@ -103,6 +103,18 @@ export function applyCoordinateScale(
     if (typeof args['end_y'] === 'number') args['end_y'] = Math.round((args['end_y'] as number) * scale.scaleY);
   } else if (toolName === 'desktop_move_cursor' && typeof args['path'] === 'string') {
     args['path'] = scaleSvgPath(args['path'] as string, scale);
+  } else if (toolName === 'desktop_screenshot' || toolName === 'desktop_screenshot_region') {
+    // 截图 region 参数同样在压缩图坐标空间里（left/top/width/height）
+    // region 是嵌套对象 — 先克隆再改，避免污染调用方的原始（可能 frozen）参数对象
+    const nested = args['region'];
+    const target: Record<string, unknown> = (nested && typeof nested === 'object')
+      ? { ...(nested as Record<string, unknown>) }
+      : args;
+    if (typeof target['left'] === 'number') target['left'] = Math.round((target['left'] as number) * scale.scaleX);
+    if (typeof target['top'] === 'number') target['top'] = Math.round((target['top'] as number) * scale.scaleY);
+    if (typeof target['width'] === 'number') target['width'] = Math.round((target['width'] as number) * scale.scaleX);
+    if (typeof target['height'] === 'number') target['height'] = Math.round((target['height'] as number) * scale.scaleY);
+    if (target !== args) args['region'] = target;
   }
 
   const changed: string[] = [];
@@ -162,8 +174,14 @@ export function addWindowOffset(
  * 与 parseSvgPath（贝塞尔→折线采样）不同，此函数只缩放数值参数，
  * 不改变命令结构。这保证缩放后的 path 仍可被 desktop.ts 再次
  * 调用 parseSvgPath 正常采样 → Rust 平滑移动。
+ *
+ * origin 可选：画面原点在屏幕上的位置（窗口/region 截图时叠加偏移）。
  */
-export function scaleSvgPath(path: string, scale: ScreenshotScale): string {
+export function scaleSvgPath(
+  path: string,
+  scale: ScreenshotScale,
+  origin?: { x: number; y: number },
+): string {
   let coordIndex = 0;
   const beforeLen = path.length;
 
@@ -172,8 +190,8 @@ export function scaleSvgPath(path: string, scale: ScreenshotScale): string {
     if (isNaN(val)) return num;
     // 偶数索引 → X，奇数索引 → Y
     const scaled = coordIndex % 2 === 0
-      ? Math.round(val * scale.scaleX)
-      : Math.round(val * scale.scaleY);
+      ? Math.round(val * scale.scaleX + (origin?.x ?? 0))
+      : Math.round(val * scale.scaleY + (origin?.y ?? 0));
     coordIndex++;
     return scaled.toString();
   });
@@ -181,7 +199,7 @@ export function scaleSvgPath(path: string, scale: ScreenshotScale): string {
   const coordsScaled = coordIndex;
   console.debug(
     `[coordinate-scale] scaleSvgPath — 入参: ${beforeLen} chars, ${coordsScaled / 2} 坐标对`,
-    `scale=(${scale.scaleX.toFixed(4)}, ${scale.scaleY.toFixed(4)})`,
+    `scale=(${scale.scaleX.toFixed(4)}, ${scale.scaleY.toFixed(4)}) origin=(${origin?.x ?? 0}, ${origin?.y ?? 0})`,
     `→ 出参: ${result.length} chars (保留原始命令结构)`,
     `path=${result.substring(0, 120)}${result.length > 120 ? '...' : ''}`,
   );

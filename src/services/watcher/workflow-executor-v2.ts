@@ -230,8 +230,8 @@ async function executeSemanticAction(
     }
   }
 
-  // 执行动作
-  await executor.executeToolCall(action.action, params);
+  // 执行动作（录制器坐标 = 真实屏幕坐标，跳过 VisualFrame 坐标换算）
+  await executor.executeToolCall(action.action, params, { screenCoords: true });
 }
 
 /**
@@ -248,7 +248,7 @@ async function executeParsedAction(
   if (parsed.target) params.target = parsed.target;
   if (parsed.content) params.text = parsed.content;
 
-  await executor.executeToolCall(parsed.action, params);
+  await executor.executeToolCall(parsed.action, params, { screenCoords: true });
 }
 
 /**

@@ -609,6 +609,17 @@ export default function TasksPage() {
                   <span className="text-[12px] text-zinc-700 dark:text-zinc-300 flex-1 truncate">
                     {step.description || '未命名步骤'}
                   </span>
+                  {/* 等待标记 */}
+                  {step.action === 'wait' && step.params?.duration != null && (
+                    <span className="text-[10px] text-amber-600 dark:text-amber-400 shrink-0">
+                      ⏳ {String(step.params.duration)}ms
+                    </span>
+                  )}
+                  {step.action !== 'wait' && step.waitBefore != null && step.waitBefore > 0 && (
+                    <span className="text-[10px] text-amber-600 dark:text-amber-400 shrink-0">
+                      ⏳ {step.waitBefore}ms
+                    </span>
+                  )}
                   <button
                     onClick={e => { e.stopPropagation(); handleOpenInsert(i, step); }}
                     className="p-0.5 rounded hover:bg-blue-100 dark:hover:bg-blue-900 text-blue-500"

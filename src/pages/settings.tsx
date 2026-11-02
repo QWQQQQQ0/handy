@@ -1,6 +1,8 @@
-import { Sun, Moon, Monitor, Globe, Activity, Clock, Brain, Trash2, RefreshCw, Edit3, X, Check } from 'lucide-react';
+import { Sun, Moon, Monitor, Globe, Activity, Clock, Brain, Trash2, RefreshCw, Edit3, X, Check, Package, ChevronDown } from 'lucide-react';
 import { useState, useEffect, useCallback } from 'react';
-import { useSettingsStore } from '@/stores/settings-store';
+import { useSettingsStore, DEFAULT_PYTHON_IMPORT_WHITELIST, PYTHON_PACKAGE_CATALOG, PYTHON_PACKAGE_DESCRIPTIONS } from '@/stores/settings-store';
+import { installPythonPackages, listPythonPackages } from '@/skills/code-tools/shell-utils';
+import { ensurePackageMeta, getCachedPackageMeta, type PackageMeta } from '@/services/python-package-meta';
 import { useT, setLocale } from '@/i18n/strings';
 import { Switch } from '@/components/ui/switch';
 import { globalState } from '@/services/global-state';
@@ -183,6 +185,9 @@ export default function SettingsPage() {
         {/* ── 工作目录 ── */}
         <WorkspacePathSetting />
 
+        {/* ── Python 库白名单 ── */}
+        <PythonImportWhitelistSetting />
+
         {/* ── 长期记忆管理 ── */}
         <MemoryManager />
       </div>
@@ -322,6 +327,227 @@ function WorkspacePathSetting() {
           </div>
         )}
       </div>
+    </div>
+  );
+}
+
+// ── Python 库白名单设置 ──
+
+function PythonImportWhitelistSetting() {
+  const pythonImportWhitelist = useSettingsStore((s) => s.pythonImportWhitelist);
+  const setPythonImportWhitelist = useSettingsStore((s) => s.setPythonImportWhitelist);
+  const [installedSet, setInstalledSet] = useState<Set<string> | null>(null);
+  const [meta, setMeta] = useState<Record<string, PackageMeta>>({});
+  const [depsCollapsed, setDepsCollapsed] = useState(true);
+  const [installing, setInstalling] = useState<string | null>(null);
+  const [message, setMessage] = useState<{ ok: boolean; text: string } | null>(null);
+  const [customPkg, setCustomPkg] = useState('');
+  const [collapsed, setCollapsed] = useState(false);
+
+  useEffect(() => {
+    let cancelled = false;
+    (async () => {
+      const mods = await listPythonPackages();
+      if (cancelled) return;
+      setInstalledSet(new Set(mods));
+      // 先用缓存/静态描述渲染，再异步补全 LLM 分类
+      setMeta(getCachedPackageMeta());
+      const full = await ensurePackageMeta(mods);
+      if (!cancelled) setMeta(full);
+    })().catch(() => { if (!cancelled) setInstalledSet(new Set()); });
+    return () => { cancelled = true; };
+  }, []);
+
+  const isEnabled = (module: string) => pythonImportWhitelist.includes(module);
+
+  const toggleModule = (module: string) => {
+    setPythonImportWhitelist(
+      isEnabled(module)
+        ? pythonImportWhitelist.filter((m) => m !== module)
+        : [...pythonImportWhitelist, module],
+    );
+  };
+
+  const handleInstall = async (pip: string) => {
+    setInstalling(pip);
+    setMessage(null);
+    const r = await installPythonPackages([pip]);
+    setInstalling(null);
+    if (r.success) {
+      const added = r.installed_modules.length > 0
+        ? `，新增 import 名：${r.installed_modules.join(', ')}`
+        : '（已是最新）';
+      setMessage({ ok: true, text: `已安装 ${r.packages.join(', ')}${added}` });
+      listPythonPackages()
+        .then((mods) => {
+          setInstalledSet(new Set(mods));
+          ensurePackageMeta(mods).then(setMeta).catch(() => {});
+        })
+        .catch(() => {});
+    } else {
+      setMessage({ ok: false, text: `安装失败：${r.error || r.output || 'unknown'}` });
+    }
+  };
+
+  const handleInstallCustom = async () => {
+    const pkg = customPkg.trim();
+    if (!pkg) return;
+    setCustomPkg('');
+    await handleInstall(pkg);
+  };
+
+  const handleReset = () => setPythonImportWhitelist([...DEFAULT_PYTHON_IMPORT_WHITELIST]);
+
+  // 合并列表：目录 ∪ 全部已装 ∪ 白名单（列出所有能 import 的库）
+  const items: Array<{ module: string; pip?: string; installed: boolean }> = [];
+  const seen = new Set<string>();
+  for (const { pip, module } of PYTHON_PACKAGE_CATALOG) {
+    items.push({ module, pip, installed: installedSet?.has(module) ?? false });
+    seen.add(module);
+  }
+  if (installedSet) {
+    for (const m of installedSet) {
+      if (!seen.has(m)) { items.push({ module: m, installed: true }); seen.add(m); }
+    }
+  }
+  for (const m of pythonImportWhitelist) {
+    if (!seen.has(m)) { items.push({ module: m, installed: installedSet?.has(m) ?? false }); seen.add(m); }
+  }
+
+  const kindOf = (module: string): PackageKind => meta[module]?.kind ?? 'app';
+  const appItems = items.filter((i) => kindOf(i.module) === 'app');
+  const depItems = items.filter((i) => kindOf(i.module) === 'dep');
+
+  const renderItem = (item: { module: string; pip?: string; installed: boolean }) => {
+    const { module, pip, installed } = item;
+    const enabled = isEnabled(module);
+    const showInstall = pip !== undefined && installedSet !== null && !installed;
+    const desc = meta[module]?.desc ?? PYTHON_PACKAGE_DESCRIPTIONS[module] ?? '第三方库';
+    return (
+      <div
+        key={module}
+        className={`flex items-center justify-between gap-3 p-2.5 rounded-lg border border-zinc-200 dark:border-zinc-700 ${enabled ? '' : 'opacity-60'}`}
+      >
+        <div className="flex items-center gap-2.5 min-w-0">
+          <span className={`w-2 h-2 rounded-full shrink-0 ${installed ? 'bg-green-500' : 'bg-zinc-300 dark:bg-zinc-600'}`} />
+          <div className="min-w-0">
+            <div className="text-[13px] font-medium text-zinc-800 dark:text-zinc-200">{module}</div>
+            <div className="text-[11px] text-zinc-400 dark:text-zinc-500 leading-snug">{desc}</div>
+            {pip && pip !== module && (
+              <div className="text-[10px] text-zinc-400 dark:text-zinc-500 font-mono">pip: {pip}</div>
+            )}
+          </div>
+        </div>
+        <div className="flex items-center gap-2 shrink-0">
+          {showInstall && (
+            <button
+              onClick={() => handleInstall(pip!)}
+              disabled={installing === pip}
+              className="px-2.5 py-1.5 text-[12px] rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-600 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+            >
+              {installing === pip ? '安装中…' : '安装'}
+            </button>
+          )}
+          <button
+            onClick={() => toggleModule(module)}
+            className={`relative inline-flex h-6 w-11 items-center rounded-full transition-colors ${enabled ? 'bg-blue-600' : 'bg-zinc-200 dark:bg-zinc-700'}`}
+          >
+            <span className={`inline-block h-4 w-4 transform rounded-full bg-white transition-transform ${enabled ? 'translate-x-6' : 'translate-x-1'}`} />
+          </button>
+        </div>
+      </div>
+    );
+  };
+
+  return (
+    <div>
+      <button
+        onClick={() => setCollapsed((c) => !c)}
+        className="w-full flex items-center justify-between mb-2 group"
+      >
+        <span className="text-[13px] font-semibold text-zinc-500 dark:text-zinc-400 uppercase tracking-wider group-hover:text-zinc-700 dark:group-hover:text-zinc-300">
+          Python 库白名单
+        </span>
+        <ChevronDown size={16} className={`text-zinc-400 transition-transform ${collapsed ? '' : 'rotate-180'}`} />
+      </button>
+
+      {!collapsed && (
+      <div className="p-3 rounded-xl border border-zinc-200 dark:border-zinc-700 space-y-3">
+        <div className="flex items-start justify-between gap-3">
+          <div className="flex items-center gap-3">
+            <Package size={18} className="text-blue-500 shrink-0" />
+            <div>
+              <div className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
+                execute_code 可用三方库
+              </div>
+              <div className="text-[11px] text-zinc-500 dark:text-zinc-400">
+                绿点 = 已安装；开关控制代码代理能否 import；未装的库点「安装」。
+              </div>
+            </div>
+          </div>
+          <button
+            onClick={handleReset}
+            className="shrink-0 px-3 py-1.5 text-[12px] rounded-lg border border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+          >
+            恢复默认
+          </button>
+        </div>
+
+        <div className="space-y-1.5 max-h-[360px] overflow-y-auto pr-1 scrollbar-hide">
+          {appItems.map(renderItem)}
+
+          {depItems.length > 0 && (
+            <div className="pt-1">
+              <button
+                onClick={() => setDepsCollapsed((c) => !c)}
+                className="w-full flex items-center justify-between px-2.5 py-1.5 rounded-lg bg-zinc-50 dark:bg-zinc-800/50 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-100 dark:hover:bg-zinc-800"
+              >
+                <span className="text-[11px] font-medium">依赖库（{depItems.length}）</span>
+                <ChevronDown size={14} className={`transition-transform ${depsCollapsed ? '' : 'rotate-180'}`} />
+              </button>
+              {!depsCollapsed && (
+                <div className="mt-1.5 space-y-1.5">
+                  {depItems.map(renderItem)}
+                </div>
+              )}
+            </div>
+          )}
+
+          {pythonImportWhitelist.length === 0 && (
+            <p className="text-[11px] text-zinc-400 dark:text-zinc-500 pt-1">
+              白名单为空。代码代理只能使用内置安全标准库（json / math / re / ...）。
+            </p>
+          )}
+        </div>
+
+        <div className="flex items-center gap-2 border-t border-zinc-100 dark:border-zinc-800 pt-3">
+          <input
+            value={customPkg}
+            onChange={(e) => setCustomPkg(e.target.value)}
+            placeholder="安装新包，如 requests"
+            className="flex-1 px-3 py-2 text-[12px] rounded-lg border border-zinc-300 dark:border-zinc-600 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 placeholder:text-zinc-400"
+            onKeyDown={(e) => { if (e.key === 'Enter') handleInstallCustom(); }}
+          />
+          <button
+            onClick={handleInstallCustom}
+            disabled={!customPkg.trim() || installing !== null}
+            className="shrink-0 px-3 py-2 text-[12px] rounded-lg bg-blue-500 text-white hover:bg-blue-600 disabled:opacity-50"
+          >
+            安装
+          </button>
+        </div>
+
+        {message && (
+          <div className={`px-3 py-1.5 rounded-lg text-[11px] ${message.ok ? 'bg-green-50 dark:bg-green-950 text-green-600 dark:text-green-400' : 'bg-red-50 dark:bg-red-950 text-red-600 dark:text-red-400'}`}>
+            {message.text}
+          </div>
+        )}
+
+        <div className="text-[11px] text-zinc-400 dark:text-zinc-500">
+          💡 危险模块（os / subprocess / ctypes 等）始终被拦截，不受白名单影响。自由代理（FreeAgent）不受此白名单限制。
+        </div>
+      </div>
+      )}
     </div>
   );
 }

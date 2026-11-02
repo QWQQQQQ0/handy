@@ -32,6 +32,12 @@ import {
   Plus,
   MessageSquare,
   Image,
+  Wrench,
+  Zap,
+  History,
+  RotateCcw,
+  ChevronDown,
+  ChevronUp,
 } from 'lucide-react';
 import { unifiedRecorder } from '@/services/unified-recorder';
 import { unifiedAnalyzer } from '@/services/unified-analyzer';
@@ -43,6 +49,8 @@ import type { SemanticEvent, EventTag, ManualStep } from '@/types/semantic-event
 import type { RecordingSession } from '@/types/recording-session';
 import type { AutomationTemplate } from '@/types/automation-template';
 import type { DetectedPattern } from '@/types/recording-session';
+import type { SkillTool } from '@/skills/skill';
+import { ToolSelectorPanel } from '@/components/chat/tool-selector-panel';
 import { EventList } from './event-list';
 import { TemplatePreview } from './template-preview';
 import { ManualRecorder } from './manual-recorder';
@@ -52,7 +60,6 @@ import { StepDetailFields } from './step-detail-fields';
 import { ParamDialog } from './param-dialog';
 import { RefinePanel } from './refine-panel';
 import { loadTemporaryTasks, saveTemporaryTask, deleteTemporaryTask } from '@/services/temporary-task-store';
-import { Zap, History, RotateCcw, ChevronDown, ChevronUp } from 'lucide-react';
 
 type RecorderMode =
   | 'idle'
@@ -74,6 +81,175 @@ function formatDuration(ms: number): string {
     return `${hours}:${String(minutes % 60).padStart(2, '0')}:${String(seconds % 60).padStart(2, '0')}`;
   }
   return `${minutes}:${String(seconds % 60).padStart(2, '0')}`;
+}
+
+// ── 预选工具：持久化 + 场景预设 ──
+
+const PRESELECTED_TOOLS_KEY = 'float_recorder_preselected_tools';
+
+function loadPreselectedTools(): Set<string> {
+  try {
+    const raw = localStorage.getItem(PRESELECTED_TOOLS_KEY);
+    if (!raw) return new Set();
+    const arr = JSON.parse(raw);
+    return new Set(Array.isArray(arr) ? arr.filter((n): n is string => typeof n === 'string') : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function savePreselectedTools(tools: Set<string>) {
+  try {
+    localStorage.setItem(PRESELECTED_TOOLS_KEY, JSON.stringify([...tools]));
+  } catch { /* ignore */ }
+}
+
+/** 按录制场景一键勾选的工具预设（叠加式，点击切换） */
+const TOOL_PRESETS: Array<{ key: string; label: string; tools: string[] }> = [
+  {
+    key: 'desktop',
+    label: '🖥️ 桌面',
+    tools: [
+      'desktop_focus_window', 'desktop_screenshot', 'desktop_ocr', 'desktop_wait',
+      'desktop_list_windows', 'desktop_open_app', 'desktop_click', 'desktop_type',
+      'uia_find_element', 'uia_click',
+    ],
+  },
+  {
+    key: 'web',
+    label: '🌐 Web',
+    tools: [
+      'web_launch', 'web_navigate', 'web_click', 'web_fill',
+      'web_get_interactive', 'web_close', 'desktop_focus_window',
+    ],
+  },
+  {
+    key: 'office',
+    label: '📄 Office',
+    tools: [
+      'office_detect', 'com_read', 'com_edit', 'generate_doc',
+      'desktop_get_clipboard', 'desktop_set_clipboard',
+    ],
+  },
+  {
+    key: 'vision',
+    label: '🤖 智能判断',
+    tools: ['desktop_screenshot', 'desktop_ocr'],
+  },
+  {
+    key: 'data',
+    label: '🔧 数据加工',
+    tools: ['read_file', 'write_file', 'execute_code', 'desktop_get_clipboard'],
+  },
+];
+
+/**
+ * 工具预选面板 — 录制完成后（分析前）与模板编辑时共用。
+ * 生成模板的 LLM 只对这里勾选的工具提供完整参数 schema。
+ */
+function ToolPickerSection({
+  availableTools,
+  selected,
+  onChange,
+  showSelector,
+  onToggleSelector,
+  label,
+  hint,
+}: {
+  availableTools: SkillTool[];
+  selected: Set<string>;
+  onChange: (tools: Set<string>) => void;
+  showSelector: boolean;
+  onToggleSelector: (v: boolean) => void;
+  label: string;
+  hint?: string;
+}) {
+  const validNames = new Set(availableTools.map(t => t.name));
+
+  /** 预设按钮：该预设的工具全已选 → 反选；否则 → 并入 */
+  const togglePreset = (presetTools: string[]) => {
+    const usable = presetTools.filter(n => validNames.has(n));
+    const allSelected = usable.length > 0 && usable.every(n => selected.has(n));
+    const next = new Set(selected);
+    for (const n of usable) {
+      if (allSelected) next.delete(n);
+      else next.add(n);
+    }
+    onChange(next);
+  };
+
+  return (
+    <div>
+      <div className="flex items-center justify-between mb-1">
+        <label className="text-[11px] text-zinc-500">{label}</label>
+        <button
+          onClick={() => onToggleSelector(!showSelector)}
+          className={`flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] transition-colors ${
+            selected.size > 0
+              ? 'bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400'
+              : 'text-zinc-400 hover:text-zinc-600 dark:hover:text-zinc-300'
+          }`}
+        >
+          <Wrench size={10} />
+          {selected.size > 0 ? `已选 ${selected.size}` : '选择工具'}
+          {showSelector ? <ChevronUp size={10} /> : <ChevronDown size={10} />}
+        </button>
+      </div>
+
+      {/* 场景预设 */}
+      <div className="flex flex-wrap gap-1 mb-1">
+        {TOOL_PRESETS.map(preset => {
+          const usable = preset.tools.filter(n => validNames.has(n));
+          const allSelected = usable.length > 0 && usable.every(n => selected.has(n));
+          return (
+            <button
+              key={preset.key}
+              onClick={() => togglePreset(preset.tools)}
+              disabled={availableTools.length === 0}
+              className={`px-1.5 py-0.5 rounded text-[10px] border transition-colors disabled:opacity-40 ${
+                allSelected
+                  ? 'border-blue-400 bg-blue-50 dark:bg-blue-950 text-blue-600 dark:text-blue-400'
+                  : 'border-zinc-200 dark:border-zinc-700 text-zinc-500 hover:border-zinc-300 dark:hover:border-zinc-600'
+              }`}
+            >
+              {preset.label}
+            </button>
+          );
+        })}
+        {selected.size > 0 && (
+          <button
+            onClick={() => onChange(new Set())}
+            className="px-1.5 py-0.5 rounded text-[10px] text-zinc-400 hover:text-red-500 transition-colors"
+          >
+            清空
+          </button>
+        )}
+      </div>
+
+      {hint && selected.size === 0 && !showSelector && (
+        <div className="text-[10px] text-zinc-400 dark:text-zinc-500 mb-0.5">{hint}</div>
+      )}
+
+      {/* 已选工具名预览 */}
+      {selected.size > 0 && !showSelector && (
+        <div className="text-[10px] text-zinc-400 dark:text-zinc-500 truncate" title={[...selected].join(', ')}>
+          {[...selected].join(', ')}
+        </div>
+      )}
+
+      {showSelector && (
+        <div className="border border-zinc-200 dark:border-zinc-700 rounded-lg overflow-hidden">
+          <ToolSelectorPanel
+            tools={availableTools}
+            selected={selected}
+            setSelected={onChange}
+            onClose={() => onToggleSelector(false)}
+            compact={true}
+          />
+        </div>
+      )}
+    </div>
+  );
 }
 
 export function RecorderMode() {
@@ -99,6 +275,19 @@ export function RecorderMode() {
   const [showInsertDialog, setShowInsertDialog] = useState(false);
   const [insertAfterEventId, setInsertAfterEventId] = useState<string | undefined>();
 
+  // ── 预选工具（录制前勾选，生成模板时向 LLM 提供完整参数 schema）──
+  const [preselectedTools, setPreselectedTools] = useState<Set<string>>(loadPreselectedTools);
+  const [showToolSelector, setShowToolSelector] = useState(false);
+  const [availableTools, setAvailableTools] = useState<SkillTool[]>([]);
+
+  // ── 重复执行次数：测试执行时整套动作重复 N 遍 ──
+  const [repeatCount, setRepeatCount] = useState(1);
+
+  const handlePreselectedChange = useCallback((tools: Set<string>) => {
+    setPreselectedTools(tools);
+    savePreselectedTools(tools);
+  }, []);
+
   // ── 模板编辑 ──
   const [editTemplate, setEditTemplate] = useState<AutomationTemplate | null>(null);
 
@@ -120,6 +309,29 @@ export function RecorderMode() {
   useEffect(() => {
     unifiedRecorder.initialize().catch(() => {});
     setTemporaryTasks(loadTemporaryTasks());
+
+    // 加载可用工具（供预选面板使用）
+    (async () => {
+      try {
+        const { useSkillStore } = await import('@/stores/skill-store');
+        const store = useSkillStore.getState();
+        if (!store.loaded) await store.initializeSkills();
+        const tools: SkillTool[] = [];
+        for (const s of useSkillStore.getState().allConfigs) {
+          for (const t of s.tools) tools.push(t);
+        }
+        setAvailableTools(tools);
+        // 剔除已不存在的工具名（技能卸载/改名后残留）
+        setPreselectedTools(prev => {
+          const valid = new Set(tools.map(t => t.name));
+          const next = new Set([...prev].filter(n => valid.has(n)));
+          if (next.size !== prev.size) savePreselectedTools(next);
+          return next;
+        });
+      } catch (e) {
+        console.warn('[RecorderMode] Failed to load tools:', e);
+      }
+    })();
 
     return () => {
       if (durationTimer) {
@@ -336,8 +548,9 @@ export function RecorderMode() {
   }, []);
 
   // ── 分析 ──
+  // generator: 'llm' = AI 分析生成（默认，智能泛化）；'local' = 直接重放（无 LLM，秒出，原样照搬录制动作）
 
-  const handleAnalyze = useCallback(async () => {
+  const handleAnalyze = useCallback(async (generator: 'llm' | 'local' = 'llm') => {
     if (!session) return;
 
     try {
@@ -361,7 +574,7 @@ export function RecorderMode() {
         console.warn('[RecorderMode] Failed to configure LLM for analysis:', e);
       }
 
-      if (!llmConfigured) {
+      if (!llmConfigured && generator === 'llm') {
         setError('未配置 LLM，将使用本地分析（结果可能不够智能）');
       }
 
@@ -375,25 +588,38 @@ export function RecorderMode() {
 
       if (session) {
         session.events = [...events];
+        // 以分析时刻的勾选为准（用户可能在录制结束后才调整预选）
+        session.metadata.preselectedTools = [...preselectedTools];
       }
 
       setReasoning('');
-      setAnalyzeProgress('正在分析操作模式...');
-      const result = await unifiedAnalyzer.analyze(session, {
-        onReasoning: (text) => setReasoning(text),
-        onProgress: (text) => setAnalyzeProgress(text),
-      });
+      let result: AutomationTemplate;
+      if (generator === 'local') {
+        // 直接重放：本地机械转换，不调用 LLM，秒出
+        setAnalyzeProgress('正在本地生成模板...');
+        const local = unifiedAnalyzer.analyzeLocal(session);
+        result = local.template;
+        setPattern(local.pattern);
+      } else {
+        setAnalyzeProgress('正在分析操作模式...');
+        result = await unifiedAnalyzer.analyze(session, {
+          onReasoning: (text) => setReasoning(text),
+          onProgress: (text) => setAnalyzeProgress(text),
+          onNotice: (msg) => setError(msg),
+        });
+
+        // 从 LLM 分析结果中提取模式信息
+        if (result.dataFlow) {
+          setPattern({
+            type: (result as any).pattern?.type || 'mixed',
+            confidence: (result as any).pattern?.confidence || 0.8,
+            description: (result as any).pattern?.description || `从 ${result.dataFlow.source.type} 复制数据到 ${result.dataFlow.target.type}`,
+            dataFlow: result.dataFlow,
+          });
+        }
+      }
 
       setTemplate(result);
-      // 从 LLM 分析结果中提取模式信息
-      if (result.dataFlow) {
-        setPattern({
-          type: (result as any).pattern?.type || 'mixed',
-          confidence: (result as any).pattern?.confidence || 0.8,
-          description: (result as any).pattern?.description || `从 ${result.dataFlow.source.type} 复制数据到 ${result.dataFlow.target.type}`,
-          dataFlow: result.dataFlow,
-        });
-      }
 
       // 构建录制上下文，供后续微调阶段复用
       const windowSet = new Set<string>();
@@ -408,6 +634,7 @@ export function RecorderMode() {
         dataFlowSummary: result.dataFlow
           ? `源: ${result.dataFlow.source.type} (${result.dataFlow.source.fields.map(f => f.name).join(', ')})\n目标: ${result.dataFlow.target.type} (${result.dataFlow.target.fields.map(f => f.name).join(', ')})`
           : undefined,
+        preselectedTools: [...preselectedTools],
       });
 
       initRefineConversation(result);
@@ -418,14 +645,15 @@ export function RecorderMode() {
       setError(`分析失败: ${err}`);
       setMode('recorded');
     }
-  }, [session, description, events]);
+  }, [session, description, events, preselectedTools, manualSteps]);
 
   // ── 多轮对话微调 ──
 
   const initRefineConversation = useCallback((t: AutomationTemplate) => {
     const summary = `已生成模板「${t.name}」，共 ${t.steps.length} 步${
       t.parameters.length > 0 ? `，${t.parameters.length} 个参数` : ''
-    }。你可以让我修改这个模板，例如：
+    }。可以问我细节，或让我修改这个模板，例如：
+- "第3步为什么用坐标？"
 - "把第3步改成语义定位"
 - "加一个循环次数的参数"
 - "用 desktop_focus_window 来切换窗口"`;
@@ -433,7 +661,7 @@ export function RecorderMode() {
     setRefineReasoning('');
   }, []);
 
-  /** 发送微调消息（由 RefinePanel 调用，msg 已由子组件管理） */
+  /** 发送微调消息（由 RefinePanel 调用，msg 已由子组件管理）。LLM 按 intent 区分纯讨论（chat）和改模板（modify） */
   const handleRefineSend = useCallback(async (msg: string) => {
     if (!template || refineLoading) return;
 
@@ -444,6 +672,12 @@ export function RecorderMode() {
     setRefineReasoning('');
 
     try {
+      // 以微调时刻的勾选为准（用户可能在编辑界面补选了新工具）
+      const refineContext = recordingContext
+        ? { ...recordingContext, preselectedTools: [...preselectedTools] }
+        : undefined;
+
+      const notices: string[] = [];
       const result = await unifiedAnalyzer.refine(
         template,
         refineMessages,
@@ -451,20 +685,24 @@ export function RecorderMode() {
         {
           onReasoning: (text) => setRefineReasoning(text),
           onProgress: (text) => setRefineReasoning(text),
+          onNotice: (n) => notices.push(n),
         },
-        recordingContext ?? undefined,
+        refineContext,
+        preselectedTools,
       );
 
-      setTemplate(result);
-
-      const changesSummary = `已更新模板「${result.name}」，现在共 ${result.steps.length} 步${
-        result.parameters.length > 0 ? `，${result.parameters.length} 个参数` : ''
-      }。${result.description ? `\n\n${result.description}` : ''}`;
-      setRefineMessages([...newMessages, { role: 'assistant', content: changesSummary }]);
-
-      if (editTemplate) {
-        setEditTemplate(result);
+      // 仅 modify 且产出有效模板时才替换模板；chat 轮不动模板
+      if (result.template) {
+        setTemplate(result.template);
+        if (editTemplate) {
+          setEditTemplate(result.template);
+        }
       }
+
+      const content = notices.length > 0
+        ? `${result.reply}\n\n${notices.join('\n')}`
+        : result.reply;
+      setRefineMessages([...newMessages, { role: 'assistant', content }]);
     } catch (err) {
       const errMsg = `微调失败: ${err instanceof Error ? err.message : String(err)}`;
       setRefineMessages([...newMessages, { role: 'assistant', content: errMsg }]);
@@ -472,7 +710,7 @@ export function RecorderMode() {
     } finally {
       setRefineLoading(false);
     }
-  }, [template, refineMessages, refineLoading, editTemplate]);
+  }, [template, refineMessages, refineLoading, editTemplate, recordingContext, preselectedTools]);
 
   const handleEditTemplate = useCallback((t: AutomationTemplate) => {
     setEditTemplate(t);
@@ -495,6 +733,7 @@ export function RecorderMode() {
       await unifiedExecutor.execute(template, params, {
         dryRun: false,
         verbose: true,
+        repeat: repeatCount,
         onStepStart: (step, index) => {
           console.log(`[TestExecute] step ${index}: ${step.action} ${step.target?.name ?? ''}`);
         },
@@ -508,7 +747,7 @@ export function RecorderMode() {
       setError(`执行失败: ${err}`);
       setMode('preview');
     }
-  }, [template]);
+  }, [template, repeatCount]);
 
   const handleTestExecute = useCallback(() => {
     if (!template) return;
@@ -973,22 +1212,48 @@ export function RecorderMode() {
                 type="text"
                 value={description}
                 onChange={(e) => setDescription(e.target.value)}
-                placeholder="描述这次录制的意图..."
+                placeholder="描述意图，可注明哪步后用什么工具（如：第3步后调用 com_edit）"
                 className="w-full px-2 py-1 text-[11px] rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 outline-none focus:border-blue-500"
               />
             </div>
+
+            {/* ── 生成模板可用的工具 ── */}
+            <ToolPickerSection
+              availableTools={availableTools}
+              selected={preselectedTools}
+              onChange={handlePreselectedChange}
+              showSelector={showToolSelector}
+              onToggleSelector={setShowToolSelector}
+              label="模板可用工具"
+              hint="勾选后 AI 可在步骤中直接调用；不勾也能用截图/窗口/OCR 三个内置工具"
+            />
 
             <div className="text-[10px] text-zinc-500 text-center">
               已录制 {events.length} 个操作
             </div>
 
-            <button
-              onClick={handleAnalyze}
-              className="w-full flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-blue-600 text-white text-[12px] font-medium hover:bg-blue-700"
-            >
-              <Wand2 size={13} />
-              AI 分析生成模板
-            </button>
+            {/* ── 生成模板：两条路，用户自选（默认 AI 分析）── */}
+            <div className="flex gap-1.5">
+              <button
+                onClick={() => handleAnalyze('llm')}
+                className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg bg-blue-600 text-white text-[12px] font-medium hover:bg-blue-700"
+                title="调用 LLM 智能分析：参数化、循环抽取、语义定位、工具调用"
+              >
+                <Wand2 size={13} />
+                AI 分析生成
+              </button>
+              <button
+                onClick={() => handleAnalyze('local')}
+                className="flex-1 flex items-center justify-center gap-1.5 py-1.5 rounded-lg border border-blue-200 dark:border-blue-800 text-blue-600 dark:text-blue-400 text-[12px] font-medium hover:bg-blue-50 dark:hover:bg-blue-950"
+                title="不调用 AI，按录制的动作原样生成模板，秒出，适合纯重复操作"
+              >
+                <Zap size={13} />
+                直接重放
+              </button>
+            </div>
+            <div className="text-[10px] text-zinc-400 dark:text-zinc-500 text-center leading-tight">
+              AI 分析：智能泛化 · 直接重放：原样照搬录制动作，秒出
+            </div>
 
             <button
               onClick={handleReset}
@@ -1032,6 +1297,23 @@ export function RecorderMode() {
               </div>
             </div>
           </div>
+
+          {/* ── 重复执行次数：测试执行时整套动作重复 N 遍 ── */}
+          <div className="mx-2 mt-2 flex items-center justify-between px-2 py-1 rounded border border-zinc-200 dark:border-zinc-700">
+            <span className="text-[11px] text-zinc-500">🔁 重复执行次数（整套动作重复 N 遍）</span>
+            <input
+              type="number"
+              min={1}
+              max={999}
+              value={repeatCount}
+              onChange={(e) => {
+                const v = Math.floor(Number(e.target.value));
+                setRepeatCount(Number.isFinite(v) ? Math.min(999, Math.max(1, v)) : 1);
+              }}
+              className="w-16 px-1.5 py-0.5 text-[11px] rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 text-right outline-none focus:border-blue-500"
+            />
+          </div>
+
           <TemplatePreview
             template={template}
             pattern={pattern || undefined}
@@ -1070,6 +1352,19 @@ export function RecorderMode() {
               onChange={(e) => setEditTemplate(prev => prev ? { ...prev, description: e.target.value } : prev)}
               placeholder="任务描述..."
               className="w-full px-2 py-1 text-[11px] rounded border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 outline-none"
+            />
+          </div>
+
+          {/* 微调时可补选工具：模板里用到的工具会自动获得完整 schema，这里可追加新工具 */}
+          <div className="px-2 pb-1 shrink-0">
+            <ToolPickerSection
+              availableTools={availableTools}
+              selected={preselectedTools}
+              onChange={handlePreselectedChange}
+              showSelector={showToolSelector}
+              onToggleSelector={setShowToolSelector}
+              label="微调可用工具"
+              hint="在下方对话里说「第 N 步后调用某工具」即可；也可在此补选"
             />
           </div>
 
@@ -1161,7 +1456,7 @@ export function RecorderMode() {
             loading={refineLoading}
             reasoning={refineReasoning}
             onSend={handleRefineSend}
-            placeholder="微调模板..."
+            placeholder="提问或修改模板..."
             maxHeight={120}
           />
         </div>
