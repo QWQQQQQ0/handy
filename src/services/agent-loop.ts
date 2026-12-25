@@ -7,6 +7,7 @@ import { AgentEndpoint } from '@/api/types';
 import type { ISkillExecutor } from '@/interfaces/skill-executor';
 import { apiStreamCompat } from '@/api/client';
 import { truncateToolResult } from '@/utils/content';
+import { markUserInteraction } from '@/services/self-admin/confirm';
 
 export interface AgentLoopOptions {
   endpoint: AgentEndpoint;
@@ -183,6 +184,8 @@ export async function runAgentLoop(
         const fields = (args['fields'] as Array<{ label: string; key: string; type?: string }>) ?? [];
         try {
           const userValues = await onUserInput(message, fields);
+          // 真人提交了表单 —— 记一笔，供 self-admin 的确认绑定消费（防模型自报 confirmed）
+          markUserInteraction();
           result = { success: true, message: JSON.stringify(userValues) };
         } catch {
           result = { success: false, message: '用户取消输入' };

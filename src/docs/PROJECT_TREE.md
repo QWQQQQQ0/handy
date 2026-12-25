@@ -635,8 +635,9 @@ src/services/project-workspace/
 ```
 src/services/self-admin/
 ├── audit.ts                      -- recordAudit（敏感字段脱敏 + app_logs 镜像）/ queryAudit（app_audit 表）
-├── permission.ts                 -- DangerLevel(read/write/dangerous/self-modify) / TrustMode(strict/normal/auto) / checkPermission / getTrustMode（settings-store selfControlTrustMode）
-└── index.ts                      -- runSelfAdmin 统一包装器（needConfirm 由调用方走 request_user_input，重试带 confirmed:true）
+├── permission.ts                 -- DangerLevel(read/write/dangerous/self-modify) / TrustMode(strict/normal/auto) / checkPermission（未知等级 fail-closed）/ getTrustMode（settings-store selfControlTrustMode）
+├── confirm.ts                    -- 真人确认凭证（防模型自报 confirmed）：被拦下登记 pending(工具+参数哈希) → UI 交互 markUserInteraction → 原样重试才放行
+└── index.ts                      -- runSelfAdmin 统一包装器（needConfirm 走 confirm.ts 三重绑定，模型自报的 confirmed 一律无效）
 ```
 
 ### src/services/system-prompt-overrides.ts -- 系统提示运行时覆盖层（STEP 6）
@@ -856,7 +857,7 @@ docs/
     ├── task-config.md            -- TriggerConfig/TaskActionConfig 判别联合合法取值 + 示例
     ├── agent-prompt.md           -- 自定义 Agent 编写规范
     ├── feature-bundle.md         -- feature.json 功能包格式规格（spec-first，供 STEP 5）
-    └── system-prompt-structure.md -- 28 场景提示词结构地图（协议段/可改段划分）
+    └── system-prompt-structure.md -- 30 场景提示词结构地图（协议段/可改段划分）
 ```
 
 ---

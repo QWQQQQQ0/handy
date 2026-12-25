@@ -4,7 +4,7 @@
 
 import { getDB } from '@/db';
 import type { ProjectSessionRow } from '@/db';
-import { readTextFile, writeTextFile, listDir, removeFile } from './fs';
+import { readTextFile, writeTextFile, listDir, removeFile, safeSessionFileName } from './fs';
 import { parseSessionMd, generateSessionMd } from './frontmatter';
 
 export interface ProjectSession {
@@ -78,9 +78,9 @@ export async function setProjectSessionStatus(id: string, status: 'active' | 'ar
   ]);
 }
 
-/** 删除会话 prompt 文件（sessions/ 目录下）。文件不存在不报错。 */
+/** 删除会话 prompt 文件（sessions/ 目录下）。文件不存在不报错；非法路径名直接拒绝（不删任何东西）。 */
 export async function deleteSessionFile(projectDir: string, promptPath: string): Promise<void> {
-  const safePath = promptPath.replace(/^sessions\//, '').replace(/^\/+/, '');
+  const safePath = safeSessionFileName(promptPath);
   await removeFile(`${projectDir.replace(/[\\/]+$/, '')}/sessions/${safePath}`);
 }
 
@@ -167,7 +167,7 @@ export async function renameSessionFile(
   promptPath: string,
   newTitle: string,
 ): Promise<void> {
-  const safePath = promptPath.replace(/^sessions\//, '').replace(/^\/+/, '');
+  const safePath = safeSessionFileName(promptPath);
   const filePath = `${projectDir.replace(/[\\/]+$/, '')}/sessions/${safePath}`;
   const manifest = parseSessionMd(await readTextFile(filePath));
   manifest.title = newTitle;

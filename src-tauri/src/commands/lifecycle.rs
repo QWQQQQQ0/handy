@@ -69,8 +69,49 @@ pub fn get_app_runtime_info() -> Result<serde_json::Value, String> {
 }
 
 /// 7d：拉起旁路升级 helper（detached，主程序退出后继续执行换目录）。
+///
+/// 这是一个「node 跑任意脚本」的原语，所以参数必须钉死：
+///   - helper 只能是系统临时目录下的 `handy-updater.cjs`（主程序烘完公钥后拷过去的那份）
+///   - plan 只能是安装目录下 `update-download/plan.json` 或 `update-staging/plan.json`
+/// 否则任何拿到 IPC 的调用方（含被注入的页面）都能让 node 跑自己写的脚本 = RCE。
 #[tauri::command]
 pub fn spawn_updater_helper(helper_path: String, plan_path: String) -> Result<String, String> {
+    let helper = std::path::PathBuf::from(&helper_path);
+    let plan = std::path::PathBuf::from(&plan_path);
+
+    // helper 必须在系统临时目录且名字固定
+    let temp_dir = std::env::temp_dir().canonicalize().map_err(|e| e.to_string())?;
+    let helper_canon = helper.canonicalize().map_err(|e| format!("helper not found: {e}"))?;
+    if helper_canon.file_name().and_then(|n| n.to_str()) != Some("handy-updater.cjs") {
+        return Err(format!("helper must be named handy-updater.cjs: {}", helper_canon.display()));
+    }
+    if helper_canon.parent() != Some(temp_dir.as_path()) {
+        return Err(format!("helper must live in the system temp dir: {}", helper_canon.display()));
+    }
+
+    // plan 必须是安装目录下 update-download/ 或 update-staging/ 里的 plan.json
+    let exe_dir = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .parent()
+        .map(|d| d.to_path_buf())
+        .ok_or_else(|| "cannot resolve exe dir".to_string())?;
+    let plan_canon = plan.canonicalize().map_err(|e| format!("plan not found: {e}"))?;
+    if plan_canon.file_name().and_then(|n| n.to_str()) != Some("plan.json") {
+        return Err(format!("plan must be named plan.json: {}", plan_canon.display()));
+    }
+    let plan_parent = plan_canon
+        .parent()
+        .and_then(|p| p.file_name())
+        .and_then(|n| n.to_str())
+        .unwrap_or("");
+    if plan_parent != "update-download" && plan_parent != "update-staging" {
+        return Err(format!("plan must live in update-download/ or update-staging/: {}", plan_canon.display()));
+    }
+    let allowed_plan_dir = exe_dir.join(plan_parent);
+    if plan_canon.parent() != Some(allowed_plan_dir.as_path()) {
+        return Err(format!("plan must live under the install dir: {}", plan_canon.display()));
+    }
+
     let node = if cfg!(windows) { "node.exe" } else { "node" };
     let mut cmd = Command::new(node);
     #[cfg(windows)]

@@ -9,6 +9,7 @@
 
 import { checkPermission, getTrustMode, type DangerLevel } from './permission';
 import { recordAudit } from './audit';
+import { consumeUserConfirmation, registerPendingConfirm } from './confirm';
 
 export type { DangerLevel, TrustMode } from './permission';
 export { checkPermission, getTrustMode } from './permission';
@@ -61,22 +62,28 @@ export async function runSelfAdmin<T>(
   opts?: SelfAdminOptions,
 ): Promise<SelfAdminOutcome<T>> {
   const mode = getTrustMode();
-  const confirmedFlag = params?.['confirmed'] === true || params?.['confirmed'] === 'true';
   const { needConfirm } = checkPermission(level, mode);
 
-  if (needConfirm && !confirmedFlag) {
-    // 不执行、不落审计——被拦下的尝试没有产生副作用
-    return {
-      ok: false,
-      needConfirm: true,
-      message:
-        `⚠️ 工具 "${tool}"（危险等级 ${level}，当前信任模式 ${mode}）需要用户确认。` +
-        `请调用 request_user_input 向用户说明并征得同意；` +
-        `用户同意后重新调用 "${tool}"，并在参数中附加 "confirmed": true。`,
-    };
+  if (needConfirm) {
+    // 模型自报的 confirmed 一律不算数 —— 必须凑齐「先被拦下 → 真人交互 → 原样重试」三件事。
+    // 见 ./confirm.ts。少了这层，prompt injection 一句 "confirmed": true 就跳过所有确认，
+    // 权限分级（含 self-modify）形同虚设。
+    if (!consumeUserConfirmation(tool, params)) {
+      registerPendingConfirm(tool, params);
+      // 不执行、不落审计——被拦下的尝试没有产生副作用
+      return {
+        ok: false,
+        needConfirm: true,
+        message:
+          `⚠️ 工具 "${tool}"（危险等级 ${level}，当前信任模式 ${mode}）需要用户确认。` +
+          `请调用 request_user_input 向用户说明并征得同意；用户在界面上同意后，` +
+          `用**完全相同**的参数重新调用 "${tool}"。` +
+          `（参数里的 "confirmed": true 只是提示，真正放行的是用户在界面上的操作。）`,
+      };
+    }
   }
 
-  const confirmed = needConfirm && confirmedFlag;
+  const confirmed = needConfirm;
 
   let data: T;
   try {

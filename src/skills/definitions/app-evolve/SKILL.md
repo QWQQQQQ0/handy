@@ -11,7 +11,7 @@ compatibility: Requires Tauri v2+
 usage: |-
   ## Quick Start
 
-  - **List**: system_prompt_list — 28 scenarios + which have overrides
+  - **List**: system_prompt_list — every scenario + which have overrides
   - **Get**: system_prompt_get({scenario, include_history?}) — effective prompt + source + history
   - **Override**: system_prompt_override({scenario, text}) — runtime body override (self-modify)
   - **Reset**: system_prompt_reset({scenario}) — fall back to factory default (dangerous)
@@ -42,7 +42,7 @@ usage: |-
 tools:
   - name: system_prompt_list
     description: >-
-      List all system prompt scenarios (28 keys) with whether an override is
+      List all system prompt scenarios with whether an override is
       active and its update time.
     parameters:
       type: object
@@ -299,7 +299,7 @@ x-i18n:
   usage_cn: |-
     ## 快速开始
 
-    - **列出**：system_prompt_list — 28 个场景 + 覆盖状态
+    - **列出**：system_prompt_list — 全部场景 + 覆盖状态
     - **读取**：system_prompt_get({scenario}) — 生效提示 + 来源 + 历史
     - **覆盖**：system_prompt_override({scenario, text}) — 运行时覆盖（self-modify 级）
     - **重置**：system_prompt_reset({scenario}) — 回落出厂默认（dangerous 级）

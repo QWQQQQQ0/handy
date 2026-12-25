@@ -14,6 +14,7 @@ import {
   isLengthLimitError,
 } from '@/services/llm-gateway/gateway';
 import { compactConversation, DEFAULT_KEEP_RECENT } from '@/services/context-compaction';
+import { markUserInteraction } from '@/services/self-admin/confirm';
 import { AgentEndpoint } from '@/api/types';
 
 // 预检用的系统提示 + 工具文本余量（后端 checkLength 看到的比 historyMsgs 多出这两块）
@@ -509,7 +510,7 @@ async function handleAgentCall(ctx: AgentCallContext): Promise<boolean> {
         return new Promise<boolean>((resolve) => {
           set((s) => {
             s.awaitingConfirmation = { toolName: 'run_command', args: { command }, command };
-            s._pendingResolve = (v: { confirmed: boolean }) => resolve(v.confirmed);
+            s._pendingResolve = (v: { confirmed: boolean }) => { if (v.confirmed) markUserInteraction(); resolve(v.confirmed); };
           });
         });
       },
@@ -936,7 +937,7 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
         const confirmed = await new Promise<boolean>((resolve) => {
           set((s) => {
             s.awaitingConfirmation = { toolName, args, command: displayCmd };
-            s._pendingResolve = (v: { confirmed: boolean }) => resolve(v.confirmed);
+            s._pendingResolve = (v: { confirmed: boolean }) => { if (v.confirmed) markUserInteraction(); resolve(v.confirmed); };
           });
         });
         if (!confirmed) {

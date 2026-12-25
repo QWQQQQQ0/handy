@@ -10,7 +10,8 @@ import {
   generateSessionMd,
 } from './frontmatter';
 import type { ProjectManifest, SessionManifest } from './frontmatter';
-import { readTextFile, writeTextFile, ensureDir, pathExists, listDir } from './fs';
+import { readTextFile, writeTextFile, ensureDir, pathExists, listDir, safeSessionFileName } from './fs';
+import { getDefaultPrompt, getOverrideSync } from '@/services/system-prompt-overrides';
 
 export * from './frontmatter';
 
@@ -50,16 +51,23 @@ export async function resolveProjectDir(name: string, override?: string): Promis
   return `${ws.replace(/[\\/]+$/, '')}/projects/${sanitizeName(name)}`;
 }
 
+/**
+ * 默认项目 prompt（project.md 初始正文）。
+ * 模板正文在 system-prompts.json 的 `projectDefaultPrompt`（占位符 {name} / {goal}，
+ * `{{#goal}}…{{/goal}}` 包起来的行仅在 goal 非空时保留）——静态提示正文不许硬编码在代码里。
+ * 走覆盖层，system_prompt_override 改了模板对新建项目立即生效。
+ */
 function defaultProjectPrompt(name: string, goal: string): string {
-  const lines = [
-    `你是「${name}」项目的专属 agent。`,
-    '你的职责是：围绕本项目目标，帮助用户推进工作——澄清需求、产出文档/产物、维护项目内的文件。',
-    '',
-    '工作目录：项目根目录（write_file/read_file 传绝对路径即可）。',
-    '输入输出文档统一放在项目根目录或 docs/ 下。',
-  ];
-  if (goal) lines.unshift(`项目目标：${goal}`);
-  return lines.join('\n');
+  const tpl = getOverrideSync('projectDefaultPrompt') ?? getDefaultPrompt('projectDefaultPrompt');
+  return tpl
+    .split('\n')
+    .map((line) => {
+      const m = line.match(/^\{\{#goal\}\}(.*)\{\{\/goal\}\}$/);
+      if (m) return goal ? m[1].replaceAll('{goal}', goal) : null;
+      return line.replaceAll('{name}', name).replaceAll('{goal}', goal);
+    })
+    .filter((l): l is string => l !== null)
+    .join('\n');
 }
 
 /** 创建 workspace 项目：建目录 + 写 project.md / tools.json / 会话文件。 */
@@ -212,8 +220,8 @@ export async function writeSessionPrompt(
   manifest: SessionManifest,
 ): Promise<void> {
   const paths = workspacePaths(projectDir);
-  const safe = fileName.includes('/') || fileName.includes('\\') ? fileName : `${SESSIONS_DIR}/${fileName}`;
-  await writeTextFile(`${paths.projectDir}/${safe}`, generateSessionMd(manifest));
+  const safe = safeSessionFileName(fileName);
+  await writeTextFile(`${paths.projectDir}/${SESSIONS_DIR}/${safe}`, generateSessionMd(manifest));
 }
 
 /** 写项目工具白名单：tools.json 是唯一权威源（project.md frontmatter 不再同步写 tools）。 */

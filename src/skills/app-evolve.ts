@@ -6,6 +6,7 @@
 
 import type { Skill, SkillTool, SkillResult } from './skill';
 import { SkillOk, SkillFail } from './skill';
+import { resolveSelfPath } from './app-observe';
 import type { DangerLevel } from '@/services/self-admin/permission';
 
 export class AppEvolveSkill implements Skill {
@@ -20,9 +21,9 @@ export class AppEvolveSkill implements Skill {
   tools: SkillTool[] = [
     {
       name: 'system_prompt_list',
-      description: 'List all system prompt scenarios (28 keys) with whether an override is active and its update time.',
+      description: 'List all system prompt scenarios with whether an override is active and its update time.',
       nameCn: '列出系统提示',
-      descriptionCn: '列出全部系统提示场景（28 个 key）及是否有覆盖、覆盖时间。',
+      descriptionCn: '列出全部系统提示场景及是否有覆盖、覆盖时间。',
       parameters: { type: 'object', properties: {}, required: [] },
     },
     {
@@ -1059,13 +1060,22 @@ export class AppEvolveSkill implements Skill {
     // ── Apply 段：备份 → 写文件 ──
     const { wsRoot, backupDir } = await patchDirs(patchId);
     const { writeTextFile, readTextFile } = await import('@/services/project-workspace/fs');
-    for (const f of patch.files) {
-      const rp = await resolveSelfPath(f.path);
-      if (!rp.ok) return SkillFail(`${f.path}: ${rp.error}`);
-      let old = '';
-      try { old = await readTextFile(rp.abs); } catch { /* 新文件，备份空串 */ }
-      await writeTextFile(`${backupDir}/${f.path}`, old);
-      await writeTextFile(rp.abs, f.newContent);
+    try {
+      for (const f of patch.files) {
+        const rp = await resolveSelfPath(f.path);
+        if (!rp.ok) return SkillFail(`${f.path}: ${rp.error}`);
+        let old = '';
+        try { old = await readTextFile(rp.abs); } catch { /* 新文件，备份空串 */ }
+        await writeTextFile(`${backupDir}/${f.path}`, old);
+        await writeTextFile(rp.abs, f.newContent);
+      }
+    } catch (e) {
+      // 写到一半失败：立刻还原已改的文件，绝不能把半成品留在盘上。
+      // 否则 patch.status 仍是 'proposed'，回滚通道会以「未应用过」拒绝，半改文件就此锁死。
+      await restoreBackups(patch, backupDir, readTextFile, writeTextFile);
+      return SkillFail(
+        `写文件中途失败，已还原已改动的文件：${e instanceof Error ? e.message : String(e)}`,
+      );
     }
 
     // ── 构建（失败 → 自动还原备份）──
@@ -1103,10 +1113,14 @@ export class AppEvolveSkill implements Skill {
     if (!patchId) return SkillFail('patch_id is required');
     const patch = await loadPatch(patchId);
     if (!patch) return SkillFail(`提案不存在: ${patchId}`);
-    if (patch.status === 'proposed') return SkillFail(`提案 ${patchId} 未应用过，无需回滚`);
 
     const { backupDir } = await patchDirs(patchId);
-    const { writeTextFile, readTextFile, removeFile } = await import('@/services/project-workspace/fs');
+    const { writeTextFile, readTextFile, removeFile, pathExists } = await import('@/services/project-workspace/fs');
+    // 'proposed' 通常是真没应用过；但写文件中途失败且自动还原也部分失败时，
+    // 备份已在盘上而 status 仍是 'proposed' —— 逃生通道必须放行，不能把半改文件锁死。
+    if (patch.status === 'proposed' && !(await pathExists(backupDir))) {
+      return SkillFail(`提案 ${patchId} 未应用过，无需回滚`);
+    }
     const restored: string[] = [];
     for (const f of patch.files) {
       const rp = await resolveSelfPath(f.path);

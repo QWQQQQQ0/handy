@@ -33,6 +33,10 @@ export function checkPermission(level: DangerLevel, mode: TrustMode): { needConf
     case 'self-modify':
       // 自我修改永远要人点头
       return { needConfirm: true };
+    default:
+      // 未知等级一律 fail-closed：JS 运行时传进来的值不受 TS 枚举约束，
+      // 没有 default 就会返回 undefined，needConfirm 解构成 falsy 直接放行。
+      return { needConfirm: true };
   }
 }
 

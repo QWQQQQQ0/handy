@@ -10,7 +10,7 @@ import { setOverrideCache, replaceOverrideCache, getOverrideSync } from './promp
 
 export { getOverrideSync };
 
-/** 全部合法场景 key（28 个） */
+/** 全部合法场景 key（数量以 system-prompts.json 实际为准，不要在文案里写死数字） */
 export function listPromptScenarios(): string[] {
   return Object.keys(systemPrompts);
 }

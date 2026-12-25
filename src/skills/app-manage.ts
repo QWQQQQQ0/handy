@@ -513,8 +513,16 @@ export class AppManageSkill implements Skill {
         case 'settings_get':
           return this.guard('settings_get', 'read', params, () => this.handleSettingsGet(params));
         case 'settings_set': {
-          // 改信任模式 = 改权限系统本身，任何模式都按 self-modify 把关
-          const level: DangerLevel = params.key === 'selfControlTrustMode' ? 'self-modify' : 'write';
+          // 以下键改的是「权限/信任系统本身」，任何信任模式都按 self-modify 把关：
+          // - selfControlTrustMode：改权限系统本身
+          // - updatePublicKey / updateManifestUrl：改自更新信任锚。若只给 write 级，
+          //   normal 模式下无确认即可换掉公钥和 manifest 源，ed25519 验签整个被绕过
+          //   （换公钥 → 换 manifest → update_apply → 用攻击者公钥"验签通过"）。
+          // - allowSelfCodeEdit：给自己解锁自改代码这条危险通道。
+          const SELF_MODIFY_KEYS = new Set([
+            'selfControlTrustMode', 'updatePublicKey', 'updateManifestUrl', 'allowSelfCodeEdit',
+          ]);
+          const level: DangerLevel = SELF_MODIFY_KEYS.has(String(params.key)) ? 'self-modify' : 'write';
           return this.guard('settings_set', level, params, () => this.handleSettingsSet(params));
         }
         // ── Scheduler ──

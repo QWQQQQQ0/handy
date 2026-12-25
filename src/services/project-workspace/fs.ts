@@ -2,6 +2,20 @@
 // 优先走 Tauri 后端 write_file / read_file（自动建父目录、绝对路径处理可靠），
 // 失败时回退到 @tauri-apps/plugin-fs。非 Tauri（Web）环境下会抛错，由调用方捕获。
 
+/**
+ * 会话 prompt 文件名归一化（防路径穿越，唯一权威实现）。
+ * 只接受 sessions/ 目录内的单个文件名：剥掉 `sessions/` 前缀与前导斜杠；
+ * 残留目录分隔符、`..`、NUL 一律拒绝 —— 绝不能让 fileName 把写入点带出 projectDir。
+ */
+export function safeSessionFileName(name: string): string {
+  const norm = String(name ?? '').replace(/\\/g, '/').replace(/^\/+/, '').replace(/^sessions\//, '');
+  if (!norm || norm.includes('/') || norm === '..' || norm.includes('\0')) {
+    throw new Error(`非法的会话文件名（只允许 sessions/ 下的单个文件名，禁止目录分隔符与 ..）: ${name}`);
+  }
+  return norm;
+}
+
+
 /** 读取文本文件内容。 */
 export async function readTextFile(path: string): Promise<string> {
   try {

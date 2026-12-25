@@ -5,6 +5,7 @@ import { ChatAgent } from '@/agents/chat-api';
 import type { LLMMessage, ChatMessage, MessageContent, ToolCall, ToolCallResult } from '@/types/message';
 import { serializeContent, deserializeContent, truncateToolResult } from '@/utils/content';
 import { getDB } from '@/db';
+import { markUserInteraction } from '@/services/self-admin/confirm';
 
 export interface ChatStateUpdate {
   messages?: ChatMessage[];
@@ -246,6 +247,7 @@ export async function* sendChatMessage(params: SendMessageParams): AsyncGenerato
             };
             // Resume: user confirmed or rejected
             if (confirmResponse?.confirmed) {
+              markUserInteraction();
               result = await _skillExecutor(funcName, args);
             } else {
               result = { success: false, message: '用户拒绝执行此命令。请告知用户该命令的作用，并建议其手动执行。' };

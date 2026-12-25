@@ -148,9 +148,46 @@ interface UpdaterPlan {
   previousDir: string;
   entries: string[];
   zipPath?: string;
+  /** 原始 manifest 落盘路径 —— helper 从它重新算 canonical + 解 entries，不信任 plan 里的副本 */
+  manifestPath?: string;
   verify?: { sha256: string; signature: string; publicKey: string; canonical: string };
   exeName: string;
   relaunch: boolean;
+}
+
+/**
+ * ed25519 验签（Web Crypto）。公钥 spki/der base64，签名 raw 64 字节 base64。
+ * 算法不可用或公钥导不进来一律抛错 —— fail closed，绝不「验不了就算过」。
+ */
+export async function verifyManifestSignature(
+  canonical: string,
+  signatureB64: string,
+  publicKeyB64: string,
+): Promise<void> {
+  const b64ToBytes = (s: string): Uint8Array => {
+    const bin = atob(s);
+    const out = new Uint8Array(bin.length);
+    for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i);
+    return out;
+  };
+  let key: CryptoKey;
+  try {
+    key = await crypto.subtle.importKey('spki', b64ToBytes(publicKeyB64) as unknown as BufferSource, { name: 'Ed25519' }, false, ['verify']);
+  } catch (e) {
+    throw new Error(`更新公钥导入失败（须为 spki/der base64）：${e instanceof Error ? e.message : String(e)}`);
+  }
+  let ok = false;
+  try {
+    ok = await crypto.subtle.verify(
+      { name: 'Ed25519' },
+      key,
+      b64ToBytes(signatureB64) as unknown as BufferSource,
+      new TextEncoder().encode(canonical),
+    );
+  } catch (e) {
+    throw new Error(`manifest 验签失败（${e instanceof Error ? e.message : String(e)}）`);
+  }
+  if (!ok) throw new Error('manifest 验签失败：签名与内容不符，拒绝升级');
 }
 
 async function getRuntimeInfo(): Promise<{ exeDir: string; exeName: string; pid: number }> {
@@ -177,50 +214,76 @@ async function sha256Hex(buf: Uint8Array): Promise<string> {
 }
 
 /** 写 plan + 从临时目录拉起旁路 helper（helper 不在被换目录里，绕文件锁） */
-async function spawnHelper(plan: UpdaterPlan): Promise<void> {
-  const { writeFile, readFile, mkdir } = await import('@tauri-apps/plugin-fs');
+async function spawnHelper(plan: UpdaterPlan, publicKey: string): Promise<void> {
+  const { writeFile, mkdir } = await import('@tauri-apps/plugin-fs');
   const { tempDir } = await import('@tauri-apps/api/path');
 
   await mkdir(plan.stagingDir, { recursive: true });
-  const planPath = `${plan.stagingDir.replace(/\/+$/, '')}/plan.json`;
+  // plan.json 不放 stagingDir —— helper 解压前会清空 stagingDir
+  const planDir = plan.manifestPath ? plan.manifestPath.replace(/[\\/][^\\/]*$/, '') : `${plan.appDir}/update-download`;
+  await mkdir(planDir, { recursive: true });
+  const planPath = `${planDir}/plan.json`;
   await writeFile(planPath, new TextEncoder().encode(JSON.stringify(plan, null, 2)));
 
-  // helper 复制到临时目录后启动（源文件在 appDir/scripts 内，会被换目录波及）
+  // helper 复制到临时目录后启动（源文件在 appDir/scripts 内，会被换目录波及）。
+  // 公钥在这里注入进 helper 副本 —— helper 只认烤进去的钥匙，不从 plan.json 读信任锚，
+  // 否则 plan 可写就等于攻击者可以自己指定公钥，验签形同虚设。
   const helperSrc = (await (await import('@/skills/code-tools/helpers')).tryReadFile('scripts/handy-updater.cjs')).content;
+  if (!helperSrc.includes('__HANDY_UPDATE_PUBLIC_KEY__')) {
+    throw new Error('handy-updater.cjs 缺公钥占位符 __HANDY_UPDATE_PUBLIC_KEY__，无法烘入信任锚');
+  }
+  const baked = helperSrc.split('__HANDY_UPDATE_PUBLIC_KEY__').join(publicKey);
   const helperTmp = `${(await tempDir()).replace(/[\\/]+$/, '')}/handy-updater.cjs`;
-  await writeFile(helperTmp, new TextEncoder().encode(helperSrc));
+  await writeFile(helperTmp, new TextEncoder().encode(baked));
 
   const { invoke } = await import('@tauri-apps/api/core');
   await invoke('spawn_updater_helper', { helperPath: helperTmp, planPath });
 }
 
-/** update_apply 准备：下载 → sha256 快筛 → 生成升级计划 → 拉起 helper */
+/** update_apply 准备：验签 → 下载 → sha256 快筛 → 生成升级计划 → 拉起 helper */
 export async function prepareUpgrade(version: string): Promise<{ message: string; plan: UpdaterPlan }> {
   const { manifest, manifestUrl } = await fetchManifest();
   if (cmpSemver(manifest.version, version) !== 0) {
     throw new Error(`manifest 最新版本是 ${manifest.version}，与请求的 ${version} 不一致`);
   }
-  const artifact = manifest.artifacts![0];
   const runtime = await getRuntimeInfo();
   const appDir = runtime.exeDir.replace(/[\\/]+$/, '');
   const stagingDir = `${appDir}/update-staging`;
+  const downloadDir = `${appDir}/update-download`;
 
-  // 下载 + sha256 快筛
-  const zipPath = `${stagingDir}/${artifact.path}`;
-  await downloadToFile(resolveArtifactUrl(manifestUrl, artifact.url), zipPath);
-  const { readFile } = await import('@tauri-apps/plugin-fs');
-  const sha = await sha256Hex(await readFile(zipPath));
-  if (sha !== artifact.sha256) {
-    throw new Error(`sha256 不匹配（下载损坏或被篡改）：${sha} != ${artifact.sha256}`);
-  }
-
-  // 公钥（编译常量 / settings 测试覆盖）
+  // ── 1) 验签必须在一切副作用之前 ──
+  // 先前的实现是「下载 → 写盘 → 拉 helper → 退出 → helper 才验签」，验签失败时应用已经死了，
+  // 未验签的 manifest 早已被采信并落盘。现在：拿不到公钥 / 签名不符 → 直接抛错，一个字节都不下载。
   const { publicKey: keyOverride } = await getSettings();
   const publicKey = keyOverride || UPDATE_PUBLIC_KEY;
   if (!publicKey) {
     throw new Error('更新公钥未配置（编译进包的 UPDATE_PUBLIC_KEY 为空，且 settings.updatePublicKey 未设）');
   }
   if (!manifest.signature) throw new Error('manifest 缺 signature 字段');
+  await verifyManifestSignature(canonicalManifest(manifest), manifest.signature, publicKey);
+
+  // ── 2) artifact.path 只能当纯文件名用 ──
+  // 含分隔符或 `..` 一律拒绝，否则可穿越出目录写任意文件。
+  const artifact = manifest.artifacts![0];
+  const artifactName = String(artifact.path ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+  if (!artifactName || artifactName === '.' || artifactName === '..') {
+    throw new Error(`artifact.path 非法（必须是纯文件名，不能是目录/相对路径）：${artifact.path}`);
+  }
+
+  // ── 3) 原始 manifest 落盘，供 helper 自己重算 canonical / 解 entries ──
+  const { mkdir, writeFile, readFile } = await import('@tauri-apps/plugin-fs');
+  await mkdir(downloadDir, { recursive: true });
+  const manifestPath = `${downloadDir}/manifest.json`;
+  await writeFile(manifestPath, new TextEncoder().encode(JSON.stringify(manifest)));
+
+  // ── 4) 下载 + sha256 快筛 ──
+  // zip 必须放 stagingDir **之外**：helper 解压前会清空 stagingDir，放里面会被自己连目录一起删掉。
+  const zipPath = `${downloadDir}/${artifactName}`;
+  await downloadToFile(resolveArtifactUrl(manifestUrl, artifact.url), zipPath);
+  const sha = await sha256Hex(await readFile(zipPath));
+  if (sha !== artifact.sha256) {
+    throw new Error(`sha256 不匹配（下载损坏或被篡改）：${sha} != ${artifact.sha256}`);
+  }
 
   const plan: UpdaterPlan = {
     mode: 'upgrade',
@@ -230,11 +293,12 @@ export async function prepareUpgrade(version: string): Promise<{ message: string
     previousDir: `${appDir}/app-previous`,
     entries: manifest.entries ?? ['dist', 'dist-backend'],
     zipPath,
+    manifestPath,
     verify: { sha256: artifact.sha256, signature: manifest.signature, publicKey, canonical: canonicalManifest(manifest) },
     exeName: runtime.exeName,
     relaunch: true,
   };
-  await spawnHelper(plan);
+  await spawnHelper(plan, publicKey);
   return { message: `升级 ${version} 已就绪：验签+换目录由旁路 helper 执行，应用即将退出并重启到新版本`, plan };
 }
 
@@ -258,7 +322,8 @@ export async function prepareRollback(): Promise<{ message: string; plan: Update
     exeName: runtime.exeName,
     relaunch: true,
   };
-  await spawnHelper(plan);
+  // 回滚不验签（换回的是本机 app-previous/，非外部输入）——helper 的 upgrade 分支不进，无需烘公钥
+  await spawnHelper(plan, '');
   return { message: `回滚已就绪：将换回 app-previous/ 中的 ${entries.length} 个条目并重启`, plan };
 }
 
