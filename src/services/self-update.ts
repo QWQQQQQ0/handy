@@ -75,9 +75,20 @@ async function getSettings(): Promise<{ manifestUrl: string; publicKey: string }
   }
 }
 
-/** 读取文本（http 或本地路径） */
+/**
+ * 远程更新源只允许 https。明文 http 可被中间人改 manifest / zip —— 防篡改本应全靠验签，
+ * 但没必要把通道也白送。本地路径（开发/测试）与 file:// 照常放行。
+ */
+function assertSafeSource(url: string): void {
+  if (/^http:\/\//i.test(url)) {
+    throw new Error(`更新源必须是 https 或本地路径，拒绝明文 http: ${url}`);
+  }
+}
+
+/** 读取文本（https 或本地路径） */
 async function fetchText(url: string): Promise<string> {
-  if (/^https?:\/\//i.test(url)) {
+  assertSafeSource(url);
+  if (/^https:\/\//i.test(url)) {
     const r = await fetch(url);
     if (!r.ok) throw new Error(`HTTP ${r.status}: ${url}`);
     return await r.text();
@@ -99,7 +110,7 @@ function resolveArtifactUrl(manifestUrl: string, artifactUrl: string): string {
 async function fetchManifest(): Promise<{ manifest: UpdateManifest; manifestUrl: string }> {
   const { manifestUrl } = await getSettings();
   if (!manifestUrl) {
-    throw new Error('未配置更新源。settings_set({key:"updateManifestUrl", value:"<manifest 的 http(s) URL 或本地路径>"})');
+    throw new Error('未配置更新源。settings_set({key:"updateManifestUrl", value:"<manifest 的 https URL 或本地路径>"})');
   }
   const manifest = JSON.parse(await fetchText(manifestUrl)) as UpdateManifest;
   if (!manifest.version || !Array.isArray(manifest.artifacts) || manifest.artifacts.length === 0) {
@@ -195,10 +206,11 @@ async function getRuntimeInfo(): Promise<{ exeDir: string; exeName: string; pid:
   return await invoke<{ exeDir: string; exeName: string; pid: number }>('get_app_runtime_info');
 }
 
-/** 二进制下载到本地（http / 本地路径双支持） */
+/** 二进制下载到本地（https / 本地路径双支持） */
 async function downloadToFile(url: string, destPath: string): Promise<void> {
+  assertSafeSource(url);
   const { writeFile } = await import('@tauri-apps/plugin-fs');
-  if (/^https?:\/\//i.test(url)) {
+  if (/^https:\/\//i.test(url)) {
     const buf = new Uint8Array(await (await fetch(url)).arrayBuffer());
     await writeFile(destPath, buf);
     return;

@@ -166,8 +166,10 @@ export class KnowledgeBaseService {
     const provider = getEmbeddingProvider();
     const chunks = await countChunks(db);
     const { stale } = await staleChunkStats(db, provider.modelId);
+    // 分子分母口径必须一致：indexPending 只处理 type != 'doc'，这里也两边都排除 doc，
+    // 否则有 doc 条目时 indexedItems 会大于 totalItems，进度比值可 >100%。
     const indexed = await db.get<{ n: number }>(
-      "SELECT COUNT(*) AS n FROM kb_items WHERE content_indexed_at IS NOT NULL AND status = 'active'",
+      "SELECT COUNT(*) AS n FROM kb_items WHERE content_indexed_at IS NOT NULL AND status = 'active' AND type != 'doc'",
     );
     const total = await db.get<{ n: number }>(
       "SELECT COUNT(*) AS n FROM kb_items WHERE status = 'active' AND type != 'doc'",

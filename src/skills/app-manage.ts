@@ -918,12 +918,38 @@ export class AppManageSkill implements Skill {
     if (convs.length === 0 && (countRow[0]?.n ?? 0) === 0) return SkillFail(`会话不存在: ${id}`);
 
     const msgCount = countRow[0]?.n ?? 0;
-    await db.execute('DELETE FROM messages WHERE conversation_id = ?', [id]);
-    await db.execute('DELETE FROM conversations WHERE id = ?', [id]);
-    return SkillOk(`会话已删除: "${convs[0]?.title ?? id}"（含 ${msgCount} 条消息）`, {
+
+    // workspace 项目会话（conversation_id = project_sessions.id）必须走深度删除：
+    // 只删 messages/conversations 会让 project_sessions 行、sessions/*.md 留成孤儿。
+    const ps = await db.query<{ project_id: string; prompt_path: string }>(
+      'SELECT project_id, prompt_path FROM project_sessions WHERE id = ?', [id],
+    );
+    let projectSession = false;
+    if (ps.length > 0) {
+      projectSession = true;
+      const { deleteProjectSessionDeep } = await import('@/services/project-workspace/sessions');
+      const proj = await db.query<{ project_dir: string }>(
+        'SELECT project_dir FROM savedApps WHERE id = ?', [ps[0].project_id],
+      );
+      await deleteProjectSessionDeep({
+        sessionId: id,
+        projectDir: proj[0]?.project_dir || undefined,
+        promptPath: ps[0].prompt_path || undefined,
+      });
+    } else {
+      await db.execute('DELETE FROM messages WHERE conversation_id = ?', [id]);
+      await db.execute('DELETE FROM conversations WHERE id = ?', [id]);
+    }
+
+    // 上下文归档两条路都要清（context_archives 无外键级联，不清就永远堆在库里）
+    const { deleteConversationArchives } = await import('@/services/context-compaction');
+    await deleteConversationArchives(id);
+
+    return SkillOk(`会话已删除: "${convs[0]?.title ?? id}"（含 ${msgCount} 条消息${projectSession ? '，含项目会话记录与 prompt 文件' : ''}）`, {
       id,
       deleted_title: convs[0]?.title ?? null,
       deleted_messages: msgCount,
+      project_session: projectSession,
     });
   }
 

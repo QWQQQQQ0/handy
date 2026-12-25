@@ -3,6 +3,19 @@
 
 use std::process::{Child, Command, Stdio};
 
+/// 解析 node 可执行文件：优先 exe 旁自带（发布包携带），其次 exe 旁 tools/，最后才回落 PATH。
+/// 直接 `Command::new("node.exe")` 走 PATH 解析可被劫持（PATH 前面/当前目录放个 node.exe 即可），
+/// 所以自带的必须优先。
+fn resolve_node(exe_dir: &std::path::Path) -> String {
+    let name = if cfg!(windows) { "node.exe" } else { "node" };
+    for candidate in [exe_dir.join(name), exe_dir.join("tools").join(name)] {
+        if candidate.exists() {
+            return candidate.to_string_lossy().to_string();
+        }
+    }
+    name.to_string()
+}
+
 /// Kill the current backend child (if any) and spawn a fresh one.
 /// Mirrors the spawn logic in lib.rs setup (exe_dir/dist-backend/server.cjs).
 #[tauri::command]
@@ -26,7 +39,7 @@ pub fn restart_backend_server(
     if !backend_path.exists() {
         return Err(format!("server.cjs not found: {}", backend_path.display()));
     }
-    let node = if cfg!(windows) { "node.exe" } else { "node" };
+    let node = resolve_node(&exe_dir);
     let mut cmd = Command::new(node);
     #[cfg(windows)]
     {
@@ -112,7 +125,7 @@ pub fn spawn_updater_helper(helper_path: String, plan_path: String) -> Result<St
         return Err(format!("plan must live under the install dir: {}", plan_canon.display()));
     }
 
-    let node = if cfg!(windows) { "node.exe" } else { "node" };
+    let node = resolve_node(&exe_dir);
     let mut cmd = Command::new(node);
     #[cfg(windows)]
     {

@@ -36,18 +36,23 @@ const plan = JSON.parse(fs.readFileSync(planPath, 'utf8'));
 log(`mode=${plan.mode} appDir=${plan.appDir}`);
 
 async function main() {
-  // ── 1) 等主程序退出（最多 30s，超时继续——大概率已退） ──
+  // ── 1) 等主程序退出（最多 30s）──
+  // 超时且主程序**还活着**就直接放弃：Windows 下 exe 仍被占用时 rename 会半途失败，
+  // 留下新旧目录混杂的不一致状态，比「这次没升成」糟得多。
   if (plan.mainPid) {
     const deadline = Date.now() + 30000;
+    let alive = true;
     while (Date.now() < deadline) {
       try {
         process.kill(plan.mainPid, 0); // 探活
         await new Promise((r) => setTimeout(r, 250));
       } catch {
-        break; // 已退出
+        alive = false; // 已退出
+        break;
       }
     }
-    log(`main process ${plan.mainPid} exited (or timeout)`);
+    if (alive) die(`main process ${plan.mainPid} still running after 30s — aborting to avoid a half-swapped install`);
+    log(`main process ${plan.mainPid} exited`);
   }
 
   run();

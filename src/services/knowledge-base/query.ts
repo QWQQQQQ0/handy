@@ -287,7 +287,9 @@ async function vectorRecall(
       const conds: string[] = ["status != 'archived'"];
       const args: unknown[] = [];
       if (typeFilter) { conds.push('type = ?'); args.push(typeFilter); }
-      if (cutoff) { conds.push('happened_at >= ?'); args.push(cutoff); }
+      // 与关键词路（addCandidate）同语义：happened_at 为 NULL 的条目没有时间可比，一律保留；
+      // 只有「有日期且早于 cutoff」才被过滤掉。否则 hybrid 模式两路召回不一致，融合排序随 mode 漂移。
+      if (cutoff) { conds.push('(happened_at IS NULL OR happened_at >= ?)'); args.push(cutoff); }
       const rows = await db.query<KbItemRow>(`SELECT id FROM kb_items WHERE ${conds.join(' AND ')}`, args);
       itemIds = new Set(rows.map(r => r.id));
       if (itemIds.size === 0) return [];

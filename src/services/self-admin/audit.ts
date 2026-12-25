@@ -15,20 +15,60 @@ export interface AuditEntry {
   sessionId?: string;
 }
 
-/** 敏感字段脱敏：apiKey/password/token 等一律打码后再入审计 */
+/**
+ * 敏感字段脱敏后再入审计。三条规则，缺一不可：
+ *   1. 键名命中 SENSITIVE → 值打码（apiKey / password / token …）
+ *   2. 值本身长得像机密 → 打码，与键名无关（PEM 私钥块、sk-/ghp_/AKIA/xox 令牌）
+ *   3. 整文件正文（content / new_content / code…）→ 换成长度+指纹，不落原文
+ *      （code_propose_change 的 files[].new_content 是整文件全文，落审计等于把
+ *       被改文件里的一切——包括里面可能存在的密钥——复制一份进 app_audit/app_logs）
+ *
+ * 另外 settings_set 这类 {key, value} 结构，敏感性取决于 key 的**值**（设置名），
+ * 而不是参数名 "key" —— 只做键名匹配会整个漏掉。
+ */
 function redactParams(params: unknown): string | null {
   if (params === undefined || params === null) return null;
-  const SENSITIVE = /api[_-]?key|password|passwd|token|secret|authorization/i;
+  const SENSITIVE_NAME = /api[_-]?key|password|passwd|token|secret|authorization|private[_-]?key|credential/i;
+  /** 长正文字段：换指纹，不落原文 */
+  const BULK_CONTENT = /^(content|new_content|newContent|text|code|source|body|diff|prompt)$/i;
+  /** 值形态像机密：与键名无关 */
+  const SENSITIVE_VALUE = [
+    /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*-----END [A-Z ]*PRIVATE KEY-----/,
+    // 带分隔符的令牌（sk- / ghp_ / xoxb- …）
+    /\b(?:sk|pk|rk|ghp|gho|ghu|ghs|github_pat|xox[baprs])[-_][A-Za-z0-9_-]{16,}\b/,
+    // AWS Access Key ID：AKIA/ASIA + 16 位大写字母数字，**没有**分隔符
+    /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/,
+    /\bBearer\s+[A-Za-z0-9._~+/-]{20,}=*/i,
+  ];
+
+  const looksSecret = (s: string): boolean => SENSITIVE_VALUE.some((re) => re.test(s));
+  const fingerprint = (s: string): string =>
+    `<len=${s.length} sha256=${((): string => {
+      // 简易非密码学指纹（审计只做比对/去重，不需要抗碰撞）
+      let h = 0x811c9dc5;
+      for (let i = 0; i < s.length; i++) { h ^= s.charCodeAt(i); h = Math.imul(h, 0x01000193); }
+      return (h >>> 0).toString(16).padStart(8, '0');
+    })()}>`;
+
   const seen = new WeakSet<object>();
-  const walk = (v: unknown): unknown => {
-    if (typeof v === 'string' && v.length > 2000) return v.substring(0, 2000) + '...';
+  const walk = (v: unknown, keyHint?: string): unknown => {
+    if (typeof v === 'string') {
+      if (looksSecret(v)) return '***';
+      if ((keyHint && BULK_CONTENT.test(keyHint)) || v.length > 2000) return fingerprint(v);
+      return v;
+    }
     if (v && typeof v === 'object') {
       if (seen.has(v as object)) return '[circular]';
       seen.add(v as object);
-      if (Array.isArray(v)) return v.map(walk);
+      if (Array.isArray(v)) return v.map((x) => walk(x, keyHint));
+      const src = v as Record<string, unknown>;
       const out: Record<string, unknown> = {};
-      for (const [k, val] of Object.entries(v as Record<string, unknown>)) {
-        out[k] = SENSITIVE.test(k) ? '***' : walk(val);
+      // settings_set({key, value})：敏感性看 settings 名字（key 的值）
+      const settingName = typeof src['key'] === 'string' ? (src['key'] as string) : '';
+      for (const [k, val] of Object.entries(src)) {
+        if (SENSITIVE_NAME.test(k)) { out[k] = '***'; continue; }
+        if (k === 'value' && SENSITIVE_NAME.test(settingName)) { out[k] = '***'; continue; }
+        out[k] = walk(val, k);
       }
       return out;
     }

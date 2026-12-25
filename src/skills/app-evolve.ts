@@ -1237,7 +1237,9 @@ async function selfCodeEditGate(): Promise<string | null> {
 function makePatchId(): string {
   const d = new Date();
   const p = (n: number) => String(n).padStart(2, '0');
-  return `p-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}`;
+  // 秒级时间戳 + 随机后缀：同秒内两次 code_propose_change 不能撞 ID（撞了会覆盖同一个 patch.json）
+  const rand = Math.random().toString(36).slice(2, 8);
+  return `p-${d.getFullYear()}${p(d.getMonth() + 1)}${p(d.getDate())}-${p(d.getHours())}${p(d.getMinutes())}${p(d.getSeconds())}-${rand}`;
 }
 
 /** 变更层分类（矩阵核心） */

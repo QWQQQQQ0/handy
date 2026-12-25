@@ -485,3 +485,17 @@ export async function restoreContextArchive(archiveId: string): Promise<boolean>
   }
   return true;
 }
+
+/**
+ * 删除某会话的全部上下文归档（会话删除时级联，防 context_archives / context_archive_messages 孤儿）。
+ * 归档表没有外键级联，删会话时若不顺手清，会永远堆在库里。
+ */
+export async function deleteConversationArchives(conversationId: string): Promise<void> {
+  const db = await getDB();
+  await db.execute(
+    `DELETE FROM context_archive_messages
+      WHERE archive_id IN (SELECT id FROM context_archives WHERE conversation_id = ?)`,
+    [conversationId],
+  );
+  await db.execute(`DELETE FROM context_archives WHERE conversation_id = ?`, [conversationId]);
+}

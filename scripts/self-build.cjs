@@ -89,6 +89,44 @@ async function buildFrontendFallback(outDir) {
   copyDir(path.join(ROOT, 'src'), path.join(TMP, 'src'));
 
   // 1) 预编译 import.meta.glob（仅支持 eager + ?raw，其余报错）+ 摘掉 CSS import（Tailwind 单独出）
+  //
+  // 选项只认字面量，绝不 eval：self-build 是 code_apply_change 的下游（先写 src/ 文件再跑构建），
+  // eval 等于给写进来的源码一个构建期的 node 全能力。
+  const parseGlobOpts = (raw, file) => {
+    const body = String(raw ?? '').trim().replace(/^\{/, '').replace(/\}$/, '');
+    const parts = [];
+    let depth = 0, quote = '', cur = '';
+    for (const ch of body) {
+      if (quote) { cur += ch; if (ch === quote) quote = ''; continue; }
+      if (ch === '"' || ch === "'") { quote = ch; cur += ch; continue; }
+      if (ch === ',' && depth === 0) { parts.push(cur); cur = ''; continue; }
+      if (ch === '{' || ch === '[') depth++;
+      if (ch === '}' || ch === ']') depth--;
+      cur += ch;
+    }
+    if (cur.trim()) parts.push(cur);
+
+    const opts = {};
+    for (const part of parts) {
+      const s = part.trim();
+      if (!s) continue;
+      const m = s.match(/^([A-Za-z_$][\w$]*)\s*:\s*([\s\S]+)$/);
+      if (!m) throw new Error(`import.meta.glob at ${file}: unsupported option syntax "${s}"`);
+      const key = m[1], val = m[2].trim();
+      if (key === 'eager') {
+        if (val !== 'true' && val !== 'false') throw new Error(`import.meta.glob at ${file}: eager must be a boolean literal`);
+        opts.eager = val === 'true';
+      } else if (key === 'query') {
+        const q = val.match(/^(['"])([\s\S]*)\1$/);
+        if (!q) throw new Error(`import.meta.glob at ${file}: query must be a string literal`);
+        opts.query = q[2];
+      } else {
+        throw new Error(`import.meta.glob at ${file}: unsupported option "${key}" (only eager / query)`);
+      }
+    }
+    return opts;
+  };
+
   let rewritten = 0;
   walkFiles(path.join(TMP, 'src'), (file) => {
     if (!/\.[tj]sx?$/.test(file)) return;
@@ -97,7 +135,7 @@ async function buildFrontendFallback(outDir) {
     text = text.replace(
       /import\.meta\.glob(?:\s*<[^>]*>)?\(\s*(['"])([^'"]+)\1\s*(?:,\s*(\{[\s\S]*?\}))?\s*\)/g,
       (_m, _q, pattern, optsRaw) => {
-        const opts = optsRaw ? eval(`(${optsRaw})`) : {};
+        const opts = optsRaw ? parseGlobOpts(optsRaw, file) : {};
         if (!opts.eager || opts.query !== '?raw') {
           throw new Error(`import.meta.glob at ${file}: only {eager:true, query:'?raw'} is supported by self-build`);
         }

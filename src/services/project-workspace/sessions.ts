@@ -96,6 +96,9 @@ export async function deleteProjectSessionDeep(input: {
   const db = await getDB();
   await db.execute('DELETE FROM messages WHERE conversation_id = ?', [input.sessionId]);
   await db.execute('DELETE FROM project_sessions WHERE id = ?', [input.sessionId]);
+  // 上下文归档一并清（context_archives 无外键级联，不清就成孤儿）
+  const { deleteConversationArchives } = await import('@/services/context-compaction');
+  await deleteConversationArchives(input.sessionId);
   if (input.projectDir && input.promptPath) {
     try {
       await deleteSessionFile(input.projectDir, input.promptPath);

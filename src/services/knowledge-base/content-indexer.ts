@@ -55,9 +55,12 @@ export async function indexItemContent(
   provider: EmbeddingProvider,
   onProgress?: (p: IndexProgress) => void,
 ): Promise<{ status: 'indexed' | 'skipped' | 'failed'; chunks: number; reason?: string }> {
-  // 变更检测：指纹未变且向量已是当前模型 → 跳过
+  // 变更检测：指纹未变且向量已是当前模型 → 跳过。
+  // chunk_count = 0 同样算「已处理」（不可抽取/内容为空/分块全被拒收）——
+  // 否则这些条目每批都重放抽取流程，还会吃掉 indexPending 的 limit 名额、挤掉真正待索引的新条目。
+  // 强制重建走 reindexAll（它会把 content_indexed_at 置回 NULL，天然绕过这条跳过）。
   const fp = contentFp(row);
-  if (row.content_indexed_at && row.content_fp === fp && row.chunk_count != null && row.chunk_count > 0) {
+  if (row.content_indexed_at && row.content_fp === fp && row.chunk_count != null) {
     const stale = await db.get<{ n: number }>(
       'SELECT COUNT(*) AS n FROM kb_chunks WHERE item_id = ? AND (embedding IS NULL OR model_id != ?)',
       [row.id, provider.modelId],

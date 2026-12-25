@@ -27,7 +27,7 @@ export class KnowledgeToolsSkill implements Skill {
       description: 'Search the local knowledge base for historical knowledge: file/project locations ("where is the report file"), past work records ("what did we do for X"), decisions and lessons ("which approach did we choose"), facts and notes. Returns typed results with path/time/source. Use this BEFORE searching the filesystem blindly or asking the user.',
       nameCn: '检索知识库',
       descriptionCn: '检索本地历史知识库：文件/项目位置（"报表文件在哪"）、过往工作记录（"之前 XX 做了什么"）、决策经验（"当时选了什么方案"）、事实与笔记。返回带类型/时间/来源的结果。在盲目搜索文件系统或反问用户之前先用它。',
-      returns: '{"results":[{"type":"file/work_record/decision/fact/note","title":"...","summary":"...","path":"...","happened_at":"...","source":"...","score":number}],"total":number}',
+      returns: '{"results":[{"id":number,"type":"file/work_record/decision/fact/note","title":"...","summary":"...","path":"...|null","happenedAt":"...|null","source":"...","score":number,"status":"...","snippet?":"...","matchType?":"keyword/vector/both"}],"total":number}',
       parameters: {
         type: 'object',
         properties: {
