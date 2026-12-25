@@ -370,9 +370,11 @@ LLM 输出坐标（压缩截图空间，窗口相对）
 | [开发文档](docs/DEVELOPMENT.md) | 完整架构和 API 参考 |
 | [插件指南](docs/PLUGIN-GUIDE.md) | 如何开发自定义插件 |
 | [插件权限](docs/PLUGIN-PERMISSIONS.md) | 插件权限系统 |
-| [多 Agent 协作](docs/MULTI_AGENT_COLLABORATION.md) | 多 Agent 编排设计 |
-| [代码生成设计](docs/CODE_GENERATION_DESIGN.md) | 代码生成与沙箱执行 |
-| [通用原语设计](docs/GENERAL_PRIMITIVES_DESIGN.md) | Shell/文件工具设计 |
+| [全量自控计划](docs/SELF_CONTROL_PLAN.md) | 本体掌控分步实施工单 |
+| [上下文折叠设计](docs/CONTEXT_COMPACTION_DESIGN.md) | token 膨胀治理 |
+| [知识库设计](docs/KNOWLEDGE_BASE_DESIGN.md) | 统一历史知识检索层 |
+| [长期记忆设计](docs/LONG_TERM_MEMORY_DESIGN.md) | 三层记忆架构 |
+| [项目工作空间设计](docs/PROJECT_WORKSPACE_DESIGN.md) | 项目功能泛化 |
 | [项目目录树](src/docs/PROJECT_TREE.md) | 完整文件说明 |
 
 ---

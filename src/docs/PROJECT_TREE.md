@@ -753,9 +753,7 @@ src/components/
 
 ```
 src/docs/
-├── PROJECT_TREE.md               -- 项目目录树 (本文件)
-├── GM_IMPLEMENTATION.md          -- GM Agent 设计
-└── PERFORMANCE_PLAN.md           -- 性能优化计划
+└── PROJECT_TREE.md               -- 项目目录树 (本文件)
 ```
 
 ---
@@ -830,26 +828,15 @@ public/
 docs/
 ├── DEVELOPMENT.md                -- 开发指南
 ├── QUICK-START.md                -- 快速开始
-├── BACKEND_PRODUCTION_PROGRESS.md -- 后端生产化 (sidecar) 进度记录
 ├── PLUGIN-GUIDE.md               -- 插件开发指南
 ├── PLUGIN-PERMISSIONS.md         -- 插件权限系统
 ├── PLUGIN-PERMISSIONS-CHEATSHEET.md -- 插件权限速查
-├── GENERAL_PRIMITIVES_DESIGN.md  -- Shell/文件工具设计
-├── CODE_GENERATION_DESIGN.md     -- 代码生成设计
-├── FREE_AGENT_DESIGN.md          -- FreeAgent 设计
 ├── SELF_CONTROL_PLAN.md          -- 全量自控（本体掌控）分步实施计划 (自包含工单，可换上下文逐个实施)
 ├── SELF_CONTROL_ACCEPTANCE.md    -- 全量自控闭环验收（7 步自检剧本 + 6 项回归清单 + 构建面验证记录）
-├── LONG_TERM_MEMORY_DESIGN.md    -- 长期记忆设计 (三层记忆架构)
-├── KNOWLEDGE_BASE_DESIGN.md      -- 历史知识库设计 (统一知识检索层)
-├── MULTI_AGENT_COLLABORATION.md  -- 多 Agent 协作
-├── RUN_COMMAND_BACKEND_MIGRATION.md -- run_command 后端迁移设计
 ├── CONTEXT_COMPACTION_DESIGN.md  -- 上下文折叠与归档设计 (token 膨胀治理)
-├── PREVIEW_SYSTEM_PLAN.md        -- 实时预览系统计划
-├── TOOL_OUTPUT_SCHEMA_PLAN.md    -- 工具输出 schema 规范计划
+├── KNOWLEDGE_BASE_DESIGN.md      -- 历史知识库设计 (统一知识检索层)
+├── LONG_TERM_MEMORY_DESIGN.md    -- 长期记忆设计 (三层记忆架构)
 ├── PROJECT_WORKSPACE_DESIGN.md   -- 项目工作空间设计（项目功能泛化：LLM 访谈创建、动态工具选择、项目/会话 prompt、多会话文档）
-├── PROJECT_WORKSPACE_TODO.md     -- 项目工作空间待办
-├── chat-message-structure-fix.md -- 聊天消息结构修复记录
-├── WPS_COM_INVESTIGATION.md      -- WPS COM 自动化排查报告
 └── specs/                        -- 说明书层（自控 STEP 2.5：写类工具的「作者规格」，spec_get 内联下发）
     ├── code-map.md               -- 能力→文件/函数地图（去哪改）
     ├── build-ops.md              -- 构建运维地图（改哪层跑哪个脚本）
