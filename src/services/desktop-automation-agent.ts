@@ -7,7 +7,7 @@ import type { ProviderConfig } from '@/types/provider';
 import type { LLMMessage } from '@/types/message';
 import type { ToolContext } from '@/skills/skill';
 import type { WindowInfo } from './desktop-service';
-import { compressImage, type CompressedImage } from '@/utils/image';
+import { compressImageForLlm, type CompressedImage } from '@/utils/image';
 import { truncateToolResult } from '@/utils/content';
 import type { InteractiveNode, SemanticAction, SemanticAnnotation, UIFingerprint } from '@/types/cache';
 import { matchGoal } from '@/core/skill-resolver';
@@ -195,14 +195,12 @@ export class DesktopAutomationAgent {
       } catch { /* non-fatal */ }
     }
 
-    // 构建可用工具列表
-    const allTools = this.skillExecutor.buildToolsForLLM();
-    const resolvedTools = toolFilter
-      ? allTools.filter((t) => {
-          const fn = t['function'] as { name: string };
-          return toolFilter.has(fn.name);
-        })
-      : allTools;
+    // 构建可用工具列表。无 toolFilter 时按桌面场景 skill 兜底，避免全量 schema。
+    const resolvedTools = this.skillExecutor.buildToolsForLLM(
+      toolFilter ?? this.skillExecutor.toolNamesOf([
+        'desktop_screen', 'desktop_uia', 'code_tools', 'chat_tools', 'knowledge_tools',
+      ]),
+    );
 
     if (resolvedTools.length === 0) return null;
 
@@ -600,10 +598,10 @@ export class DesktopAutomationAgent {
         ? await desktopService.screenshotWindow(focusedHwnd)
         : await desktopService.screenshot();
       ctx.lastScreenshot = rawScreenshot;
-      const compressed = await compressImage(rawScreenshot);
+      const compressed = await compressImageForLlm(rawScreenshot);
       const result = await verifyAgent.verify(goal, compressed.dataUrl, provider, apiKey);
       if (result.completed) { ctx.taskCompleted = true; return true; }
-      const compressedImg = await compressImage(result.screenshot);
+      const compressedImg = await compressImageForLlm(result.screenshot);
       ctx.messages.push({
         role: 'user',
         content: [

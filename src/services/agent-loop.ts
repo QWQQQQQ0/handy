@@ -24,8 +24,14 @@ export interface AgentLoopOptions {
   onToolResult?: (name: string, success: boolean, message: string) => void;
   abortSignal?: AbortSignal;
   noSystemPrompt?: boolean;
+  /** 追加到系统提示词末尾的额外内容（项目/会话 prompt 注入）。 */
+  systemPromptExtra?: string;
+  /** 完全替换静态 base prompt 的系统提示词（override_base_prompt 开启时用项目 prompt）。 */
+  systemPromptOverride?: string;
   /** 命令确认：run_command / execute_code / doc_code_exec 执行前回调。返回 false 则拒绝执行。 */
   onConfirm?: (command: string) => Promise<boolean>;
+  /** request_user_input 时暂停等待用户输入。返回用户填写的字段值（key → value）。 */
+  onUserInput?: (message: string, fields: Array<{ label: string; key: string; type?: string }>) => Promise<Record<string, string>>;
 }
 
 export interface AgentLoopResult {
@@ -53,6 +59,9 @@ export async function runAgentLoop(
     onToolResult,
     abortSignal,
     noSystemPrompt = false,
+    systemPromptExtra,
+    systemPromptOverride,
+    onUserInput,
   } = options;
 
   const toolNames = options.toolFilter ?? new Set(executor.enabledToolNames);
@@ -68,6 +77,8 @@ export async function runAgentLoop(
       messages: [...messages],
       tools: allTools,
       noSystemPrompt,
+      systemPromptExtra,
+      systemPromptOverride,
     });
 
     let roundText = '';
@@ -164,6 +175,27 @@ export async function runAgentLoop(
             continue;
           }
         }
+      }
+
+      // ── request_user_input：暂停等待用户输入 ──
+      if (fnName === 'request_user_input' && onUserInput) {
+        const message = String(args['message'] ?? '');
+        const fields = (args['fields'] as Array<{ label: string; key: string; type?: string }>) ?? [];
+        try {
+          const userValues = await onUserInput(message, fields);
+          result = { success: true, message: JSON.stringify(userValues) };
+        } catch {
+          result = { success: false, message: '用户取消输入' };
+        }
+        const rawToolContent = JSON.stringify(result);
+        const { toolContent } = truncateToolResult(fnName, rawToolContent);
+        messages.push({
+          role: 'tool',
+          toolCallId: call.id || `call_${crypto.randomUUID().substring(0, 8)}`,
+          content: toolContent,
+        });
+        onToolResult?.(fnName, result.success, result.message);
+        continue;
       }
 
       try {

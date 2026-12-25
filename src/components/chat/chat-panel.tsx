@@ -1,13 +1,14 @@
 // ChatPanel — 通用对话组件
 // 通过 props 控制功能开关，适配所有对话入口（主Chat、浮窗、项目页、FreeAgent、录制微调）
 import { useEffect, useRef, useMemo, useState, type ReactNode } from 'react';
-import { Send, LoaderCircle, Wrench, CheckCircle, XCircle } from 'lucide-react';
+import { Send, LoaderCircle, Wrench, CheckCircle, XCircle, Pencil } from 'lucide-react';
 import type { ChatPanelProps, DisplayMessage } from '@/types/chat';
 import { ThinkingInline } from './thinking-block';
 import { AgentLogGroup } from './agent-log-group';
 import { MarkdownBody } from './markdown-body';
 import { StreamingText } from './streaming-text';
 import { MessageInput } from './message-input';
+import { useChatStore } from '@/stores/chat';
 import type { MessageContent } from '@/types/message';
 
 // ── Sub-components ──
@@ -17,24 +18,74 @@ function MessageBubble({
   msg,
   features,
   onDelete,
+  onEdit,
 }: {
   msg: DisplayMessage;
   features: { allowEdit: boolean; allowDelete: boolean; showReasoning: boolean };
   onDelete?: (id: string) => void;
+  onEdit?: (id: string, newContent: string) => void;
 }) {
+  const [editing, setEditing] = useState(false);
+  const [draft, setDraft] = useState('');
+
   if (msg.role === 'user') {
     return (
       <div className="flex justify-end group relative">
         <div className="max-w-[85%] rounded-xl px-4 py-2.5 bg-blue-600 text-white text-[13px]">
-          <div className="whitespace-pre-wrap break-words">{msg.content ?? ''}</div>
-          {features.allowDelete && onDelete && (
-            <button
-              onClick={() => onDelete(msg.id)}
-              className="absolute -top-2 -right-2 opacity-0 group-hover:opacity-100 transition-opacity p-1 rounded-full bg-red-500 text-white"
-              title="删除消息"
-            >
-              <XCircle size={14} />
-            </button>
+          {editing ? (
+            <div className="min-w-[240px]">
+              <textarea
+                value={draft}
+                onChange={(e) => setDraft(e.target.value)}
+                onKeyDown={(e) => {
+                  if (e.key === 'Enter' && !e.shiftKey) { e.preventDefault(); onEdit?.(msg.id, draft); setEditing(false); }
+                  if (e.key === 'Escape') setEditing(false);
+                }}
+                rows={3}
+                className="w-full px-2 py-1 rounded bg-white dark:bg-zinc-900 text-zinc-900 dark:text-zinc-100 text-[13px] resize-none focus:outline-none"
+                autoFocus
+              />
+              <div className="flex gap-2 mt-1 justify-end">
+                <button
+                  onClick={() => { onEdit?.(msg.id, draft); setEditing(false); }}
+                  className="px-2 py-0.5 rounded bg-white/20 hover:bg-white/30 text-[11px]"
+                >
+                  保存并重发
+                </button>
+                <button
+                  onClick={() => setEditing(false)}
+                  className="px-2 py-0.5 rounded bg-white/10 hover:bg-white/20 text-[11px]"
+                >
+                  取消
+                </button>
+              </div>
+            </div>
+          ) : (
+            <>
+              <div className="whitespace-pre-wrap break-words">{msg.content ?? ''}</div>
+              {((features.allowDelete && onDelete) || (features.allowEdit && onEdit)) && (
+                <div className="absolute -top-2 -right-2 opacity-0 group-hover:opacity-100 transition-opacity flex items-center gap-1">
+                  {features.allowEdit && onEdit && (
+                    <button
+                      onClick={() => { setDraft(typeof msg.content === 'string' ? msg.content : ''); setEditing(true); }}
+                      className="p-1 rounded-full bg-blue-400 hover:bg-blue-500 text-white"
+                      title="编辑并重发"
+                    >
+                      <Pencil size={14} />
+                    </button>
+                  )}
+                  {features.allowDelete && onDelete && (
+                    <button
+                      onClick={() => onDelete(msg.id)}
+                      className="p-1 rounded-full bg-red-500 text-white"
+                      title="删除消息"
+                    >
+                      <XCircle size={14} />
+                    </button>
+                  )}
+                </div>
+              )}
+            </>
           )}
         </div>
       </div>
@@ -153,6 +204,7 @@ export function ChatPanel({
   onDismissError,
   onDeleteMessage,
   onEditMessage,
+  onCompactContext,
   // Feature flags
   showReasoning = false,
   showAgentGroups = false,
@@ -197,6 +249,13 @@ export function ChatPanel({
   const groups = useMemo(() => groupMessages(messages), [messages]);
 
   const isCompact = layout === 'compact' || layout === 'panel';
+
+  // 手动压缩上下文：优先用调用方给的回调；否则在聊天 store 有活动会话时接上 manualCompactContext。
+  // manualCompactContext 自带 isStreaming / 活动会话 / 长度护栏，这里不需要重复判。
+  const storeHasConversation = useChatStore((s) => !!s.activeConversation);
+  const manualCompact = useChatStore((s) => s.manualCompactContext);
+  const compactHandler = onCompactContext
+    ?? (storeHasConversation ? () => { void manualCompact(); } : undefined);
 
   const handleSend = (content: MessageContent, agentContext?: string) => {
     onSend(content, agentContext);
@@ -311,6 +370,7 @@ export function ChatPanel({
                   msg={msg}
                   features={{ allowEdit, allowDelete, showReasoning }}
                   onDelete={onDeleteMessage}
+                  onEdit={onEditMessage}
                 />
               ));
             })
@@ -414,6 +474,7 @@ export function ChatPanel({
           compact={isCompact}
           onStop={allowStop && isStreaming ? onStop : undefined}
           agentTypes={agentTypes}
+          onCompactContext={compactHandler}
         />
       </div>
 

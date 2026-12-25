@@ -47,6 +47,7 @@ export class CodeToolsSkill implements Skill {
   tools: SkillTool[] = [
     {
       name: 'write_file',
+      menu: 'inline',
       description: 'Write a file to the workspace/ directory. For project code files, scripts, and configs. NOT for complete web applications — use save_app to deliver finished apps to the user.',
       nameCn: '写入文件',
       descriptionCn: '将文件写入 workspace/ 目录。用于项目代码文件和脚本。完整 Web 应用请用 save_app 交付。',
@@ -64,6 +65,7 @@ export class CodeToolsSkill implements Skill {
     },
     {
       name: 'read_file',
+      menu: 'inline',
       description: 'Read file content. For large files, use offset/limit to read specific line ranges. Returns total_line_count so you can plan further reads.',
       nameCn: '读取文件',
       descriptionCn: '读取文件内容。大文件请用 offset/limit 分页读取，返回 total_line_count 便于规划后续读取。',
@@ -79,6 +81,7 @@ export class CodeToolsSkill implements Skill {
     },
     {
       name: 'glob_files',
+      menu: 'inline',
       description: 'Find files by glob pattern (e.g. "*.md", "*report*", "**/*.csv"). Matches filenames, returns matching file paths. Default search root is user home directory. ⚠️ To avoid timeout, always specify "path" when you know where to look — searching the entire home directory is slow.',
       nameCn: '文件名搜索',
       descriptionCn: '按 glob 模式匹配文件名（如 "*.md"、"*报告*"、"**/*.csv"），返回匹配的文件路径。默认搜索用户主目录。⚠️ 为避免超时，建议指定 path 缩小搜索范围——全盘搜索主目录会很慢。',
@@ -110,6 +113,7 @@ export class CodeToolsSkill implements Skill {
     },
     {
       name: 'execute_code',
+      menu: 'inline',
       description: 'Execute code in a sandboxed environment and return the result. Python sandbox supports safe modules (json, math, re, hashlib, datetime, etc.) — os, subprocess, ctypes are blocked. Use this for computation, data processing, or quick prototyping. For CLI tools (npm, git, pip), use run_command instead.',
       nameCn: '执行代码',
       descriptionCn: '在沙箱环境中执行代码并返回结果。Python 沙箱支持安全模块（json, math, re, hashlib, datetime 等），禁止 os/subprocess/ctypes。适合计算、数据处理、快速验证。CLI 工具（npm, git, pip）请使用 run_command。',
@@ -129,6 +133,7 @@ export class CodeToolsSkill implements Skill {
     },
     {
       name: 'save_code',
+      menu: 'inline',
       description: 'Save tested, reusable utility code to the code registry for cross-project reuse. Only for verified, general-purpose functions/classes. NOT for complete apps — use save_app to deliver finished applications to the user.',
       nameCn: '保存可复用代码',
       descriptionCn: '将已验证的可复用工具代码保存到代码注册表。只用于通用的函数/类，完整应用请用 save_app 交付。',
@@ -183,6 +188,7 @@ export class CodeToolsSkill implements Skill {
     // --- Shell / FS / Search tools ---
     {
       name: 'run_command',
+      menu: 'inline',
       description: 'Execute a shell command (cmd.exe on Windows, sh on Linux/Mac) and return stdout, stderr, and exit code. Use this to run npm, git, python, or any CLI tool.',
       nameCn: '执行命令',
       descriptionCn: '执行 shell 命令（Windows 用 cmd.exe，Linux/Mac 用 sh），返回 stdout、stderr 和退出码。可用于运行 npm、git、python 等 CLI 工具。',
@@ -198,6 +204,7 @@ export class CodeToolsSkill implements Skill {
     },
     {
       name: 'grep_files',
+      menu: 'inline',
       description: 'Search file contents by regex pattern (like grep). If path is a directory, recursively search with optional glob. If path is a specific file (has extension like .csv/.py), search only that file. Returns matching file paths, line numbers, and surrounding context. ⚠️ To avoid timeout, always specify "path" when you know where to look.',
       nameCn: '内容搜索',
       descriptionCn: '按正则表达式搜索文件内容（类似 grep）。若 path 是目录则递归搜索（可配合 glob 过滤），若 path 是具体文件（有扩展名如 .csv/.py）则只搜索该文件。返回匹配的文件路径、行号和上下文。⚠️ 为避免超时，建议指定 path 缩小搜索范围。',
@@ -218,6 +225,7 @@ export class CodeToolsSkill implements Skill {
     // --- Web Search ---
     {
       name: 'web_search',
+      menu: 'inline',
       description: 'Search the web via DuckDuckGo and return title, URL, and snippet for each result. Use this to find current information, documentation, or answers that you don\'t already know. After getting search results, you may want to call web_fetch on interesting URLs to read full page content.',
       nameCn: '联网搜索',
       descriptionCn: '通过 DuckDuckGo 搜索网络，返回标题、URL 和摘要。用于查找你不知道的当前信息、文档或答案。获取搜索结果后可调用 web_fetch 深入阅读感兴趣的 URL。',
@@ -233,6 +241,7 @@ export class CodeToolsSkill implements Skill {
     },
     {
       name: 'web_fetch',
+      menu: 'inline',
       description: 'Fetch and extract text content from a URL. Use this after web_search to read a specific page in detail. Returns clean text (HTML tags stripped). Max 50000 chars.',
       nameCn: '抓取网页',
       descriptionCn: '从 URL 抓取并提取文本内容。在 web_search 后使用此工具详细阅读特定页面。返回清理后的文本（已去除 HTML 标签），最多 50000 字符。',

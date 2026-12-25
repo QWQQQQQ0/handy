@@ -10,6 +10,28 @@ use tauri::menu::{MenuBuilder, MenuItemBuilder};
 /// Stores the backend Node.js child process so it can be killed on app exit.
 struct BackendProcess(std::sync::Mutex<Option<std::process::Child>>);
 
+/// 7-pre：探测 sidecar 是否可服务外部化前端资产（GET /healthz 且 serving=true）。
+/// 轻量 std 实现（无 HTTP 依赖），失败一律视为不可服务（留在内嵌 UI）。
+#[cfg(desktop)]
+fn probe_dist_serving(port: u16) -> bool {
+  use std::io::{Read, Write};
+  for _ in 0..20 {
+    if let Ok(mut stream) = std::net::TcpStream::connect(("127.0.0.1", port)) {
+      let _ = stream.write_all(
+        format!("GET /healthz HTTP/1.1\r\nHost: 127.0.0.1:{port}\r\nConnection: close\r\n\r\n").as_bytes(),
+      );
+      let mut buf = String::new();
+      let _ = stream.read_to_string(&mut buf);
+      if buf.contains("\"serving\":true") {
+        return true;
+      }
+      return false; // 后端活着但 dist 不可服务，别再等
+    }
+    std::thread::sleep(std::time::Duration::from_millis(100));
+  }
+  false
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
   // Force UTF-8 console output on Windows (avoids garbled Chinese text)
@@ -117,6 +139,8 @@ pub fn run() {
       commands::file_util::read_file,
       commands::file_util::read_file_as_data_url,
       commands::file_util::write_log_file,
+      commands::kb_scan::kb_scan,
+      commands::kb_scan::kb_default_roots,
       #[cfg(windows)] commands::global_listener::start_global_listener,
       #[cfg(windows)] commands::global_listener::stop_global_listener,
       #[cfg(windows)] commands::global_listener::is_global_listener_running,
@@ -128,6 +152,11 @@ pub fn run() {
       commands::bridge::event_collector_stop,
       commands::bridge::prewarm_python_engine,
       commands::bridge::get_extension_status,
+      commands::bridge::restart_python_engine,
+      commands::lifecycle::restart_backend_server,
+      commands::lifecycle::get_app_runtime_info,
+      commands::lifecycle::spawn_updater_helper,
+      commands::lifecycle::exit_app,
       // 全局状态管理
       commands::global_state::init_global_state,
       commands::global_state::get_global_state,
@@ -190,6 +219,31 @@ pub fn run() {
             Err(e) => log::error!("[tauri] backend failed: {} (path={})", e, backend_path.display()),
           }
         }
+
+        // ── 7-pre：前端资产外部化 ──
+        // 正式版（非 dev）主窗口切到 sidecar 静态托管的 dist/（127.0.0.1:5174）。
+        // 内嵌 dist 保留为兜底：探测失败就不导航，窗口停留在内嵌旧版 UI，
+        // 并通知前端显示修复提示。dev 构建走 devUrl，不参与。
+        #[cfg(all(desktop, not(debug_assertions)))]
+        {
+          if probe_dist_serving(backend_port) {
+            let target = format!("http://127.0.0.1:{}/", backend_port);
+            if let Some(win) = handle.get_webview_window("main") {
+              match tauri::Url::parse(&target) {
+                Ok(url) => {
+                  win.navigate(url);
+                  log::info!("[tauri] frontend externalized -> {}", target);
+                  let _ = handle.emit("frontend-source", "external");
+                }
+                Err(e) => log::error!("[tauri] bad frontend url {}: {}", target, e),
+              }
+            }
+          } else {
+            log::warn!("[tauri] dist not servable from sidecar, staying on embedded UI (fallback)");
+            let _ = handle.emit("frontend-source", "embedded-fallback");
+          }
+        }
+
         // Small delay to let the window initialize first
         tokio::time::sleep(std::time::Duration::from_millis(500)).await;
         match handle.emit("python-engine-status", "starting") {

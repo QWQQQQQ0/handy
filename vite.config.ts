@@ -25,6 +25,10 @@ export default defineConfig({
       },
     },
   },
+  worker: {
+    // 嵌入 Worker 内有动态 import（transformers.js 代码分割），iife 不支持
+    format: 'es' as const,
+  },
   server: {
     port: 3000,
     logLevel: 'warn',

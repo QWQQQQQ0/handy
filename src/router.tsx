@@ -14,6 +14,7 @@ const SettingsPage = lazy(() => import('@/pages/settings'));
 const AppsPage = lazy(() => import('@/pages/apps'));
 const ScheduledTasksPage = lazy(() => import('@/pages/watchers'));  // file rename pending, component still watchers.tsx
 const KnowledgePage = lazy(() => import('@/pages/knowledge'));
+const PageKnowledgePage = lazy(() => import('@/pages/page-knowledge'));
 const AgentsPage = lazy(() => import('@/pages/agents'));
 const TasksPage = lazy(() => import('@/pages/tasks'));
 const FreeAgentPage = lazy(() => import('@/pages/free-agent'));
@@ -113,6 +114,14 @@ export const router = createBrowserRouter([
         element: (
           <Lazy>
             <KnowledgePage />
+          </Lazy>
+        ),
+      },
+      {
+        path: '/page-knowledge',
+        element: (
+          <Lazy>
+            <PageKnowledgePage />
           </Lazy>
         ),
       },

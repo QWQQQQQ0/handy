@@ -1,7 +1,8 @@
 import { useState, useEffect, useCallback, useRef } from 'react';
 import { ArrowLeft, Settings, Plus, Trash2, Pencil, Upload, Sparkles, Database, Bot, BookOpen } from 'lucide-react';
 import { useSettingsStore } from '@/stores/settings-store';
-import { useSkillStore } from '@/stores/skill-store';
+import { useSkillStore, rowToConfig } from '@/stores/skill-store';
+import type { SkillRow } from '@/db/types';
 import { useT } from '@/i18n/strings';
 import { UserDefinedSkill } from '@/skills/user-defined';
 import { parseStandardSkillMd } from '@/skills/standard-md-parser';
@@ -56,6 +57,19 @@ export default function SkillsPage() {
   const [agentToolNames, setAgentToolNames] = useState<Set<string>>(new Set());
   const [executorReady, setExecutorReady] = useState(false);
   const fileInputRef = useRef<HTMLInputElement>(null);
+  // 未启用的内置技能（skills 表 builtin=1 且 enabled=0），行可点进详情，提供「启用」入口
+  const [disabledBuiltins, setDisabledBuiltins] = useState<UserSkillConfig[]>([]);
+
+  const refreshDisabledBuiltins = useCallback(async () => {
+    try {
+      const { getDB } = await import('@/db');
+      const db = await getDB();
+      const rows = await db.query<SkillRow>(
+        'SELECT * FROM skills WHERE builtin = 1 AND enabled = 0 ORDER BY name ASC',
+      );
+      setDisabledBuiltins(rows.map(rowToConfig));
+    } catch { /* ignore */ }
+  }, []);
 
   useEffect(() => {
     (async () => {
@@ -65,8 +79,21 @@ export default function SkillsPage() {
         await initBuiltinExecutor(configs);
         setExecutorReady(true);
       }
+      await refreshDisabledBuiltins();
     })();
-  }, [initializeSkills]);
+  }, [initializeSkills, refreshDisabledBuiltins]);
+
+  const handleEnableBuiltin = async (id: string) => {
+    try {
+      const store = useSkillStore.getState();
+      await store.toggleSkill(id, true);
+      await initBuiltinExecutor(useSkillStore.getState().allConfigs);
+      setExecutorReady(true);
+    } catch (e) {
+      console.error('[skills] enable builtin failed:', e);
+    }
+    await refreshDisabledBuiltins();
+  };
 
   useEffect(() => { loadAgents(); }, [loadAgents]);
 
@@ -113,6 +140,8 @@ export default function SkillsPage() {
   };
 
   const selectedSkill = selectedSkillId ? (getBuiltinSkill(selectedSkillId) ?? userSkills.get(selectedSkillId)) : null;
+  // 未启用的内置技能不在 executor 里，从 disabledBuiltins 兜底取配置
+  const selectedDisabledBuiltin = selectedSkillId ? disabledBuiltins.find((c) => c.id === selectedSkillId) ?? null : null;
   const isKnowledgeSelected = selectedSkillId?.startsWith('ks-');
   const selectedKnowledgeName = isKnowledgeSelected ? selectedSkillId!.slice(3) : null;
 
@@ -288,6 +317,30 @@ export default function SkillsPage() {
               <div className="border-b border-zinc-100 dark:border-zinc-800 mx-4" />
             </div>
           ))}
+          {/* 未启用的内置技能（如 app-observe 自控技能），点击行进详情，手动开启后才注册进工具列表 */}
+          {disabledBuiltins.length > 0 && (
+            <div>
+              <CategoryHeader title="未启用" count={disabledBuiltins.length} />
+              {disabledBuiltins.map((s) => (
+                <div key={s.id}
+                  onClick={() => setSelectedSkillId(s.id)}
+                  className={`w-full flex items-center gap-3 px-4 py-2.5 cursor-pointer transition-colors ${selectedSkillId === s.id ? 'bg-blue-50 dark:bg-blue-950' : 'hover:bg-zinc-50 dark:hover:bg-zinc-900'}`}>
+                  <span className="text-zinc-400 dark:text-zinc-500">
+                    {skillIconMap[s.id] ?? <Settings size={20} />}
+                  </span>
+                  <div className="min-w-0 flex-1">
+                    <p className={`text-[13px] font-medium truncate ${selectedSkillId === s.id ? 'text-blue-700 dark:text-blue-300' : 'text-zinc-500 dark:text-zinc-400'}`}>{(isZh && s.nameCn) || s.name}</p>
+                    <p className="text-[11px] text-zinc-400 dark:text-zinc-500">已禁用 · 启用后对 AI 可见</p>
+                  </div>
+                  <button onClick={(e) => { e.stopPropagation(); handleEnableBuiltin(s.id); }}
+                    className="shrink-0 px-2 py-1 text-[11px] rounded bg-blue-100 dark:bg-blue-900 text-blue-600 dark:text-blue-400 hover:bg-blue-200 dark:hover:bg-blue-800">
+                    启用
+                  </button>
+                </div>
+              ))}
+              <div className="border-b border-zinc-100 dark:border-zinc-800 mx-4" />
+            </div>
+          )}
           {/* Cache entry */}
           <div className="border-b border-zinc-100 dark:border-zinc-800 mx-4" />
           <button onClick={() => setSelectedSkillId('__cache__')}
@@ -311,6 +364,10 @@ export default function SkillsPage() {
           <KnowledgeSkillDetail name={selectedKnowledgeName!} onBack={() => setSelectedSkillId(null)} />
         ) : selectedSkill ? (
           <SkillDetail skillId={selectedSkill.id} onBack={() => setSelectedSkillId(null)} />
+        ) : selectedDisabledBuiltin ? (
+          <SkillDetail skillId={selectedDisabledBuiltin.id} fallbackConfig={selectedDisabledBuiltin} disabled
+            onEnable={() => handleEnableBuiltin(selectedDisabledBuiltin.id)}
+            onBack={() => setSelectedSkillId(null)} />
         ) : (
           <div className="hidden lg:flex flex-1 items-center justify-center text-zinc-400 dark:text-zinc-500">
             <div className="text-center">

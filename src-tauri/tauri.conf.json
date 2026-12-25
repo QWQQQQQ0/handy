@@ -36,6 +36,13 @@
       "icons/icon.icns",
       "icons/icon.ico"
     ],
+    "resources": {
+      "../dist": "dist/",
+      "../dist-backend": "dist-backend/",
+      "../src": "src/",
+      "../scripts": "scripts/",
+      "../docs": "docs/"
+    },
     "android": {
       "debugApplicationIdSuffix": ".debug"
     }

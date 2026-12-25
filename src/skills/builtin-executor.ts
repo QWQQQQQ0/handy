@@ -13,7 +13,11 @@ import { OfficeDocSkill } from './office-doc';
 import { CodeToolsSkill } from './code-tools';
 import { SystemConfigSkill } from './system-config';
 import { ChatToolsSkill } from './chat-tools';
+import { KnowledgeToolsSkill } from './knowledge-tools';
 import { SchedulerToolsSkill } from './scheduler-tools';
+import { AppObserveSkill } from './app-observe';
+import { AppManageSkill } from './app-manage';
+import { AppEvolveSkill } from './app-evolve';
 import type { Skill } from './skill';
 import type { UserSkillConfig, ToolDefinition } from '@/types/skill';
 import { desktopService } from '@/services/desktop-service';
@@ -24,6 +28,7 @@ import type { ProviderConfig } from '@/types/provider';
 import { PluginLoader, type PluginContext } from './plugin-loader';
 import { SkillMdAdapter } from './skill-md-adapter';
 import type { SkillExecutionDelegate } from './skill-md-adapter';
+import { registerMcpSkill } from '@/mcp/skill';
 
 let _executor: SkillExecutor | null = null;
 let _pluginLoader: PluginLoader | null = null;
@@ -115,6 +120,7 @@ export async function initBuiltinExecutor(
               returns: t.returns,
               nameCn: t.nameCn,
               descriptionCn: t.descriptionCn,
+              menu: t.menu,
             }));
           }
           // 注入实际工作区路径到工具描述（通过 getWorkspaceDir 统一解析）
@@ -157,8 +163,33 @@ export async function initBuiltinExecutor(
   if (!_executor.getSkill('chat_tools')) {
     _executor.register(new ChatToolsSkill());
   }
+  if (!_executor.getSkill('knowledge_tools')) {
+    _executor.register(new KnowledgeToolsSkill());
+  }
   if (!_executor.getSkill('scheduler_tools')) {
     _executor.register(new SchedulerToolsSkill());
+  }
+  // 自控感知技能（app-observe）：天然功能开关——skills 表 enabled=0 时不注册，
+  // 工具完全不出现；技能页开启（或 toggle_skill）后下次 init 自动注册。
+  {
+    const want = configs.some((c) => c.id === 'app_observe');
+    const have = _executor.getSkill('app_observe');
+    if (want && !have) _executor.register(new AppObserveSkill());
+    if (!want && have) _executor.unregister('app_observe');
+  }
+  // 自控运行时管理技能（app-manage，STEP 3）：同上门控
+  {
+    const want = configs.some((c) => c.id === 'app_manage');
+    const have = _executor.getSkill('app_manage');
+    if (want && !have) _executor.register(new AppManageSkill());
+    if (!want && have) _executor.unregister('app_manage');
+  }
+  // 自控演化技能（app-evolve，STEP 6 起）：同上门控
+  {
+    const want = configs.some((c) => c.id === 'app_evolve');
+    const have = _executor.getSkill('app_evolve');
+    if (want && !have) _executor.register(new AppEvolveSkill());
+    if (!want && have) _executor.unregister('app_evolve');
   }
   if (!_executor.getSkill('office_doc')) {
     const officeSkill = new OfficeDocSkill();
@@ -187,6 +218,9 @@ export async function initBuiltinExecutor(
 
   // Load built-in plugins
   await loadBuiltinPlugins();
+
+  // 注册 MCP 桥接 Skill（无配置时零影响，幂等）
+  await registerMcpSkill(_executor);
 
   return _executor;
 }
@@ -218,7 +252,13 @@ export async function loadPluginFromPath(path: string): Promise<Skill> {
   }
 
   const adapter = await _pluginLoader.loadFromPath(path);
-  _executor.register(adapter);
+  try {
+    _executor.register(adapter);
+  } catch (e) {
+    // 7b 注册失败自动回滚：卸载已加载的插件，工具列表保持干净
+    await _pluginLoader.unload(adapter.id).catch(() => {});
+    throw e;
+  }
   return adapter;
 }
 
@@ -241,7 +281,13 @@ export async function loadPluginFromConfig(config: {
   }
 
   const adapter = await _pluginLoader.loadFromConfig(config);
-  _executor.register(adapter);
+  try {
+    _executor.register(adapter);
+  } catch (e) {
+    // 7b 同款回滚
+    await _pluginLoader.unload(adapter.id).catch(() => {});
+    throw e;
+  }
   return adapter;
 }
 
@@ -294,7 +340,13 @@ export async function updateWorkspacePath(): Promise<void> {
     clearWorkspaceDirCache();
   } catch { /* ignore */ }
 
-  // 更新 CodeToolsSkill
+  // 更新各技能的工具描述
+  applyWsPathToSkills(wsPath);
+}
+
+/** 把工作区路径写入 code_tools / office_doc 技能的工具描述（含 adapter 的 tools 同步）。幂等。 */
+function applyWsPathToSkills(wsPath: string): void {
+  if (!_executor) return;
   const skill = _executor.getSkill('code_tools');
   if (skill && skill instanceof CodeToolsSkill) {
     skill.setWorkspacePath(wsPath);
@@ -309,11 +361,31 @@ export async function updateWorkspacePath(): Promise<void> {
     }
   }
 
-  // 更新 OfficeDocSkill
   const officeSkill = _executor.getSkill('office_doc');
   if (officeSkill && officeSkill instanceof OfficeDocSkill) {
     officeSkill.setWorkspacePath(wsPath);
   }
+}
+
+/**
+ * 临时把工具描述里的"工作区绝对路径"指向指定目录（如 workspace 项目的项目目录）。
+ * 只影响 LLM 看到的工具 schema 文本——相对路径解析仍走 getWorkspaceDir()，
+ * 因此应配合 system prompt 里的绝对路径规则一起使用。
+ * 主聊天与项目页共享 executor：用完必须调用返回的恢复函数。
+ */
+export async function applyWorkspacePath(dir: string): Promise<() => void> {
+  // 工具描述 + 路径解析基准都指向 dir：相对路径机械地落在项目目录，不靠模型传绝对路径
+  applyWsPathToSkills(dir);
+  let clearOverride: ((d: string | null) => void) | null = null;
+  try {
+    const { setResolveBaseOverride } = await import('./code-tools/shell-utils');
+    setResolveBaseOverride(dir);
+    clearOverride = setResolveBaseOverride;
+  } catch { /* 非 Tauri 环境忽略 */ }
+  return () => {
+    try { clearOverride?.(null); } catch { /* ignore */ }
+    void updateWorkspacePath();
+  };
 }
 
 /**

@@ -11,7 +11,7 @@ usage: |-
   ## Quick Start
 
   1. **Generate an app**: Use AI chat to describe the app — LLM will generate HTML/CSS/JS
-  2. **Save**: save_app({name, code}) — persists the generated code
+  2. **Save**: save_app({name, code}) — persists the generated code (multi-file apps use save_project({name, files}))
   3. **List**: list_apps — see all saved apps
   4. **Edit**: get_app({id}) → update_app({id, code}) — modify existing apps
   5. **Delete**: delete_app({id}) — remove unwanted apps
@@ -44,6 +44,29 @@ tools:
           description: Brief description
       required: [name, code]
     returns: '{"id":"app-uuid","name":"app name","description":"description","code":"HTML source","created_at":"ISO timestamp"}'
+
+  - name: save_project
+    description: >-
+      Save a multi-file project to the app library. Use when the generated app
+      consists of several files (HTML/CSS/JS) with an entry file. Do NOT call
+      save_app for the same content.
+    parameters:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Project name
+        files:
+          type: object
+          description: 'Map of file path to file content, e.g. {"index.html": "...", "style.css": "..."}'
+        entry_file:
+          type: string
+          description: 'Entry file path inside files (default "index.html")'
+        description:
+          type: string
+          description: Brief description
+      required: [name, files]
+    returns: '{"id":"uuid","name":"project name","files":["index.html",...],"entry_file":"index.html","created_at":"ISO timestamp"}'
 
   - name: list_apps
     description: List all saved applications. Returns app metadata.
@@ -114,6 +137,9 @@ x-i18n:
     save_app:
       name_cn: 保存应用
       description_cn: 将完整的 HTML/CSS/JS 应用保存到应用库。
+    save_project:
+      name_cn: 保存多文件项目
+      description_cn: 将多文件项目（HTML/CSS/JS）保存到应用库，指定入口文件。
     list_apps:
       name_cn: 构建列出应用
       description_cn: 列出所有已保存的应用。

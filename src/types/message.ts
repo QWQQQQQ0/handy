@@ -38,6 +38,8 @@ export interface ChatMessage {
   };
   /** 任务上下文 — 上次 agent 执行的产出物，供后续 agent 串联 */
   _taskContext?: Record<string, string>;
+  /** 上下文压缩摘要消息标记（对应 DB 列 context_summary=1）—— 删除/编辑需特判，见 chat store */
+  _contextSummary?: boolean;
 }
 
 export interface LLMMessage {

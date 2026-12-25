@@ -109,7 +109,7 @@ export class DesktopScreenSkill implements Skill {
     this.name = config?.name ?? 'Desktop Screen Control';
     this.category = config?.category ?? 'Device Automation';
     this.description = config?.description ?? 'Control the Windows desktop via win32 native APIs.';
-    this.tools = config?.tools?.map(t => ({ name: t.name, description: t.description, parameters: t.parameters, nameCn: t.nameCn, descriptionCn: t.descriptionCn })) ?? [];
+    this.tools = config?.tools?.map(t => ({ name: t.name, description: t.description, parameters: t.parameters, nameCn: t.nameCn, descriptionCn: t.descriptionCn, menu: t.menu })) ?? [];
     if (config?.nameCn) this.nameCn = config.nameCn;
     if (config?.descriptionCn) this.descriptionCn = config.descriptionCn;
     if (config?.categoryCn) this.categoryCn = config.categoryCn;

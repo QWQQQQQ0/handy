@@ -205,7 +205,13 @@ export class PluginLoader {
 
     // 初始化
     if (adapter.onLoad) {
-      await adapter.onLoad();
+      try {
+        await adapter.onLoad();
+      } catch (e) {
+        // 7b 加载失败自动回滚：清理插件 onInit 可能已启动的资源，不留半注册状态
+        try { await adapter.onDispose?.(); } catch { /* 尽力清理 */ }
+        throw e;
+      }
     }
 
     // 缓存

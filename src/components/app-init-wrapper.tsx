@@ -1,4 +1,4 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { ThemeProvider } from './theme-provider';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useModelConfigStore } from '@/stores/model-config-store';
@@ -14,6 +14,7 @@ export function AppInitWrapper() {
   const loaded = useSettingsStore((s) => s.loaded);
   const loadConfigs = useModelConfigStore((s) => s.load);
   const locale = useSettingsStore((s) => s.locale);
+  const [fallbackBanner, setFallbackBanner] = useState(false);
 
   useEffect(() => {
     const init = async () => {
@@ -21,6 +22,8 @@ export function AppInitWrapper() {
       // (Vite dev marks import.meta.env.DEV, so skip there — the Vite middleware handles it)
       if (isTauri() && !(import.meta as any).env?.DEV) {
         setApiBaseUrl('http://localhost:5174');
+        // 7-pre 设置迁移：嵌入 origin ↔ 127.0.0.1:5174 origin 的 localStorage 搬运
+        await migrateSettingsAcrossOrigins();
       }
       loadSettings();
       await loadConfigs();
@@ -34,6 +37,22 @@ export function AppInitWrapper() {
     };
     init();
   }, [loadSettings, loadConfigs]);
+
+  // ── 7-pre 兜底提示：sidecar 起不来 / dist 不可服务时窗口留在内嵌 UI ──
+  useEffect(() => {
+    if (!isTauri()) return;
+    let unlisten: (() => void) | undefined;
+    (async () => {
+      try {
+        const { getCurrentWebviewWindow } = await import('@tauri-apps/api/webviewWindow');
+        const win = getCurrentWebviewWindow();
+        unlisten = await win.listen<string>('frontend-source', (e) => {
+          if (e.payload === 'embedded-fallback') setFallbackBanner(true);
+        });
+      } catch { /* ignore */ }
+    })();
+    return () => { unlisten?.(); };
+  }, []);
 
   useEffect(() => {
     if (loaded) {
@@ -64,7 +83,62 @@ export function AppInitWrapper() {
     return () => window.removeEventListener('keydown', handler, true);
   }, []);
 
-  return <ThemeProvider />;
+  return (
+    <>
+      {fallbackBanner && (
+        <div className="flex items-center gap-3 px-4 py-2 bg-amber-50 dark:bg-amber-950 border-b border-amber-200 dark:border-amber-800 text-amber-800 dark:text-amber-200 text-[12px]">
+          <span>
+            ⚠️ 正在以内置恢复模式运行：新版前端资产未能加载（sidecar 未启动或 dist 缺失）。
+            可执行 <code>node scripts/self-build.cjs</code> 修复后重启应用。
+          </span>
+          <button
+            onClick={() => setFallbackBanner(false)}
+            className="ml-auto px-2 py-0.5 rounded border border-amber-300 dark:border-amber-700 hover:bg-amber-100 dark:hover:bg-amber-900"
+          >
+            知道了
+          </button>
+        </div>
+      )}
+      <ThemeProvider />
+    </>
+  );
+}
+
+/**
+ * 7-pre 设置迁移：window origin 从 tauri.localhost 切到 127.0.0.1:5174 后，
+ * localStorage（主题/工作区/工具开关等）按 origin 隔离会「丢失」。
+ * 这里做一次性搬运：嵌入 origin 每次启动导出快照到 sidecar；
+ * 外部 origin 首启（localStorage 为空）时导入快照。
+ */
+async function migrateSettingsAcrossOrigins(): Promise<void> {
+  const MARKER = '__settings_origin_migrated';
+  try {
+    const isExternal = location.port === '5174';
+    if (isExternal) {
+      if (localStorage.getItem(MARKER)) return;
+      const hasAny = Object.keys(localStorage).some((k) => k !== MARKER);
+      if (hasAny) { localStorage.setItem(MARKER, '1'); return; } // 已有自己的数据，不覆盖
+      const r = await fetch('http://127.0.0.1:5174/settings-dump');
+      const dump = (await r.json()) as Record<string, unknown>;
+      let n = 0;
+      for (const [k, v] of Object.entries(dump ?? {})) {
+        if (typeof v === 'string') { localStorage.setItem(k, v); n++; }
+      }
+      localStorage.setItem(MARKER, '1');
+      if (n > 0) console.log(`[settings-migrate] imported ${n} entries from embedded origin`);
+    } else {
+      const dump: Record<string, string> = {};
+      for (let i = 0; i < localStorage.length; i++) {
+        const k = localStorage.key(i);
+        if (k && k !== MARKER) dump[k] = localStorage.getItem(k) ?? '';
+      }
+      fetch('http://127.0.0.1:5174/settings-dump', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(dump),
+      }).catch(() => { /* 后端不可用（兜底模式）时忽略 */ });
+    }
+  } catch { /* 迁移失败不阻塞启动 */ }
 }
 
 /**

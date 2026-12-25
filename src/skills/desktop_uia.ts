@@ -26,7 +26,7 @@ export class DesktopUIASkill implements Skill {
     this.name = config?.name ?? 'Desktop UI Automation';
     this.category = config?.category ?? 'Device Automation';
     this.description = config?.description ?? 'Interact with Windows UI elements via UI Automation (semantic, no coordinates needed).';
-    this.tools = config?.tools?.map(t => ({ name: t.name, description: t.description, parameters: t.parameters, nameCn: t.nameCn, descriptionCn: t.descriptionCn })) ?? [];
+    this.tools = config?.tools?.map(t => ({ name: t.name, description: t.description, parameters: t.parameters, nameCn: t.nameCn, descriptionCn: t.descriptionCn, menu: t.menu })) ?? [];
     if (config?.nameCn) this.nameCn = config.nameCn;
     if (config?.descriptionCn) this.descriptionCn = config.descriptionCn;
     if (config?.categoryCn) this.categoryCn = config.categoryCn;

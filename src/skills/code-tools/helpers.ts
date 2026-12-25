@@ -19,6 +19,8 @@ export async function tryWriteFile(filePath: string, content: string): Promise<{
       absPath = await resolveSearchPath(resolved);
     } catch { /* keep relative as fallback */ }
   }
+  // 绝对路径也入缓存：不同项目可能有同名相对路径（如 docs/01.md），避免读取撞键
+  fileCache.set(absPath, content);
 
   // Attempt 1: @tauri-apps/plugin-fs (optional dependency, not guaranteed to be installed)
   try {
@@ -44,19 +46,19 @@ export async function tryWriteFile(filePath: string, content: string): Promise<{
 
 /** Try to read a file via Tauri plugin-fs, falling back to memory cache. */
 export async function tryReadFile(filePath: string): Promise<{ ok: boolean; content: string; method: string; error?: string }> {
-  // Check memory cache first (use original relative path as key)
-  const cached = fileCache.get(filePath);
-  if (cached !== undefined) {
-    return { ok: true, content: cached, method: 'memory-cache' };
-  }
-
-  // Resolve to absolute for filesystem operations (respects user's workspace setting)
+  // 先解析绝对路径：缓存键优先用绝对路径，避免跨项目同名相对路径撞键
   let absPath = filePath;
   if (!filePath.includes(':') && !filePath.startsWith('/') && !filePath.startsWith('\\')) {
     try {
       const { resolveSearchPath } = await import('./shell-utils');
       absPath = await resolveSearchPath(filePath);
     } catch { /* keep relative as fallback */ }
+  }
+
+  // Check memory cache (raw key 保留兼容旧写入)
+  const cached = fileCache.get(filePath) ?? fileCache.get(absPath);
+  if (cached !== undefined) {
+    return { ok: true, content: cached, method: 'memory-cache' };
   }
 
   // Attempt 1: @tauri-apps/plugin-fs

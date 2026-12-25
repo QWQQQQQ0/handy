@@ -14,6 +14,8 @@ export interface ToolDefinition {
   returns?: string;           // Return value description for LLM
   nameCn?: string;
   descriptionCn?: string;
+  /** 菜单层级：'inline' = 在 ToolDisclosure 菜单「常驻工具」区逐条列出；缺省 = 折叠进所属 skill 块 */
+  menu?: 'inline';
 }
 
 export interface SkillResult {

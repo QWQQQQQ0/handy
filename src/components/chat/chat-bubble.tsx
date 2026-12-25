@@ -3,7 +3,7 @@
 'use client';
 
 import { useState, useRef, useEffect } from 'react';
-import { ChevronDown, ChevronUp, Loader2, AlertCircle, Music, Trash2, Pencil, Check, X } from 'lucide-react';
+import { ChevronDown, ChevronUp, Loader2, AlertCircle, Music, Trash2, Pencil, Check, X, Minimize2 } from 'lucide-react';
 import type { ChatMessage } from '@/types/message';
 import { MarkdownBody } from './markdown-body';
 import { StreamingText } from './streaming-text';
@@ -157,8 +157,11 @@ function MessageActions({
   onEdit?: (id: string, content: string) => void;
   onEditStart?: () => void;
 }) {
-  const canEdit = message.role === 'user' && typeof message.content === 'string' && message.status === 'done';
-  const canDelete = message.status === 'done' || message.status === 'error';
+  // 压缩摘要消息禁编辑禁删除：editMessage 会删光后续消息、deleteMessage 在 store 层虽已
+  // 去掉级联，但删掉摘要会让「已折叠的原文 + 无摘要」同时丢上下文。还原走恢复归档。
+  const isContextSummary = message._contextSummary === true;
+  const canEdit = !isContextSummary && message.role === 'user' && typeof message.content === 'string' && message.status === 'done';
+  const canDelete = !isContextSummary && (message.status === 'done' || message.status === 'error');
 
   if (!canEdit && !canDelete) return null;
 
@@ -263,6 +266,12 @@ function UserBubble({
       onMouseEnter={() => setHovered(true)}
       onMouseLeave={() => setHovered(false)}
     >
+      {message._contextSummary && (
+        <div className="mb-1 flex items-center gap-1 rounded-full bg-amber-100 dark:bg-amber-900/40 px-2 py-0.5 text-[11px] text-amber-700 dark:text-amber-300">
+          <Minimize2 size={11} />
+          已压缩摘要 · 原文已归档可恢复
+        </div>
+      )}
       <div className="max-w-[82%] bg-blue-600 text-white rounded-2xl rounded-br-md px-3 py-2">
         <p className="text-[14px] leading-relaxed whitespace-pre-wrap break-words">{String(content)}</p>
       </div>

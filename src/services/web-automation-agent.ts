@@ -122,13 +122,12 @@ export class WebAutomationAgent {
       } catch { /* non-fatal cache error */ }
     }
 
-    const allTools = this.skillExecutor.buildToolsForLLM();
-    const resolvedTools = toolFilter
-      ? allTools.filter((t) => {
-          const fn = t['function'] as { name: string };
-          return toolFilter.has(fn.name);
-        })
-      : allTools;
+    // 无 toolFilter 时按网页场景 skill 兜底，避免全量 schema。
+    const resolvedTools = this.skillExecutor.buildToolsForLLM(
+      toolFilter ?? this.skillExecutor.toolNamesOf([
+        'web_screen', 'code_tools', 'chat_tools', 'knowledge_tools',
+      ]),
+    );
 
     if (resolvedTools.length === 0) return null;
 

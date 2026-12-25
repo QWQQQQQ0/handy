@@ -26,7 +26,7 @@ usage: |-
 
 tools:
   - name: phone_screenshot
-    description: Take a screenshot of the current phone screen. Use this FIRST to understand the current state.
+    description: '(未实现) Take a screenshot of the current phone screen. Use this FIRST to understand the current state.'
     parameters:
       type: object
       properties:
@@ -36,7 +36,7 @@ tools:
     returns: '{"image_data":"base64 string","format":"bmp"}'
 
   - name: phone_tap
-    description: Tap at screen coordinates (x, y). Use phone_get_ui first to find element positions.
+    description: '(未实现) Tap at screen coordinates (x, y). Use phone_get_ui first to find element positions.'
     parameters:
       type: object
       properties:
@@ -46,7 +46,7 @@ tools:
     returns: '{"success":true/false,"x":number,"y":number}'
 
   - name: phone_tap_element
-    description: Tap a UI element by its accessibility selector or text.
+    description: '(未实现) Tap a UI element by its accessibility selector or text.'
     parameters:
       type: object
       properties:
@@ -57,7 +57,7 @@ tools:
     returns: '{"success":true/false,"element":"matched element info"}'
 
   - name: phone_swipe
-    description: Swipe from (x1, y1) to (x2, y2). Use for scrolling, swiping between screens.
+    description: '(未实现) Swipe from (x1, y1) to (x2, y2). Use for scrolling, swiping between screens.'
     parameters:
       type: object
       properties:
@@ -72,7 +72,7 @@ tools:
     returns: '{"success":true/false,"from":{"x":number,"y":number},"to":{"x":number,"y":number}}'
 
   - name: phone_type
-    description: Type text into the currently focused field.
+    description: '(未实现) Type text into the currently focused field.'
     parameters:
       type: object
       properties:
@@ -83,7 +83,7 @@ tools:
     returns: '{"success":true/false,"text":"the text typed"}'
 
   - name: phone_scroll
-    description: Scroll the screen by a delta amount.
+    description: '(未实现) Scroll the screen by a delta amount.'
     parameters:
       type: object
       properties:
@@ -96,28 +96,28 @@ tools:
     returns: '{"success":true/false,"direction":"up/down/left/right"}'
 
   - name: phone_back
-    description: Press the Android back button.
+    description: '(未实现) Press the Android back button.'
     parameters:
       type: object
       properties: {}
     returns: '{"success":true/false}'
 
   - name: phone_home
-    description: Press the Android home button.
+    description: '(未实现) Press the Android home button.'
     parameters:
       type: object
       properties: {}
     returns: '{"success":true/false}'
 
   - name: phone_get_ui
-    description: Get the UI tree (accessibility hierarchy) of the current screen with element positions.
+    description: '(未实现) Get the UI tree (accessibility hierarchy) of the current screen with element positions.'
     parameters:
       type: object
       properties: {}
     returns: '{"nodes":[{"role":"...","text":"...","bounds":[x1,y1,x2,y2],"resource_id":"..."}],"count":number}'
 
   - name: phone_poll_events
-    description: Poll for recent screen change events and notifications.
+    description: '(未实现) Poll for recent screen change events and notifications.'
     parameters:
       type: object
       properties:
@@ -170,34 +170,34 @@ x-i18n:
   tools:
     phone_screenshot:
       name_cn: 手机截图
-      description_cn: 截取当前手机屏幕截图，返回 PNG 图像。
+      description_cn: (未实现) 截取当前手机屏幕截图，返回 PNG 图像。
     phone_tap:
       name_cn: 手机点击坐标
-      description_cn: 在屏幕坐标处点击。先用 phone_get_ui 获取元素位置。
+      description_cn: (未实现) 在屏幕坐标处点击。先用 phone_get_ui 获取元素位置。
     phone_tap_element:
       name_cn: 手机点击元素
-      description_cn: 通过无障碍选择器或文本匹配点击 UI 元素。
+      description_cn: (未实现) 通过无障碍选择器或文本匹配点击 UI 元素。
     phone_swipe:
       name_cn: 滑动
-      description_cn: 从 (x1, y1) 滑动到 (x2, y2)。
+      description_cn: (未实现) 从 (x1, y1) 滑动到 (x2, y2)。
     phone_type:
       name_cn: 手机输入文字
-      description_cn: 在当前聚焦的输入框中输入文字。
+      description_cn: (未实现) 在当前聚焦的输入框中输入文字。
     phone_scroll:
       name_cn: 滚动屏幕
-      description_cn: 按指定偏移量滚动屏幕。
+      description_cn: (未实现) 按指定偏移量滚动屏幕。
     phone_back:
       name_cn: 返回
-      description_cn: 按下 Android 返回键。
+      description_cn: (未实现) 按下 Android 返回键。
     phone_home:
       name_cn: 回到主页
-      description_cn: 按下 Android 主页键。
+      description_cn: (未实现) 按下 Android 主页键。
     phone_get_ui:
       name_cn: 获取 UI 树
-      description_cn: 获取当前屏幕的 UI 树及元素位置。
+      description_cn: (未实现) 获取当前屏幕的 UI 树及元素位置。
     phone_poll_events:
       name_cn: 轮询事件
-      description_cn: 轮询最近的屏幕变化事件和通知。
+      description_cn: (未实现) 轮询最近的屏幕变化事件和通知。
     phone_wait:
       name_cn: 手机等待
       description_cn: 等待指定时长，让 UI 稳定下来。

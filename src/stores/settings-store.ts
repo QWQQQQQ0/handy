@@ -2,6 +2,7 @@
 
 import { create } from 'zustand';
 import { immer } from 'zustand/middleware/immer';
+import type { TrustMode } from '@/services/self-admin/permission';
 
 type ThemeMode = 'system' | 'light' | 'dark';
 
@@ -14,6 +15,10 @@ interface AppSettings {
   enableGlobalListener: boolean; // 是否启用全局输入监听
   workspacePath: string | null; // 用户自定义工作目录（null = 使用默认项目根目录/workspace）
   pythonImportWhitelist: string[]; // execute_code 可用三方库白名单（模块名）
+  selfControlTrustMode: TrustMode; // 自控信任模式（strict/normal/auto），默认 normal
+  allowSelfCodeEdit: boolean; // 自改代码开关（7c）：dev 恒可用；正式版需开启此项，默认关
+  updateManifestUrl: string; // 发布轨更新源（7d）：update-manifest.json 的 http(s) URL 或本地路径
+  updatePublicKey: string; // 发布轨公钥覆盖（7d 测试用；正式用编译进包的 UPDATE_PUBLIC_KEY）
 }
 
 interface SettingsState extends AppSettings {
@@ -31,6 +36,10 @@ interface SettingsState extends AppSettings {
   setEnableGlobalListener: (enable: boolean) => void;
   setWorkspacePath: (path: string | null) => void;
   setPythonImportWhitelist: (list: string[]) => void;
+  setSelfControlTrustMode: (mode: TrustMode) => void;
+  setAllowSelfCodeEdit: (allow: boolean) => void;
+  setUpdateManifestUrl: (url: string) => void;
+  setUpdatePublicKey: (key: string) => void;
 }
 
 function readSet(key: string): Set<string> {
@@ -157,6 +166,10 @@ export const useSettingsStore = create<SettingsState>()(
     enableGlobalListener: true, // 默认启用
     workspacePath: null, // null = 使用默认位置
     pythonImportWhitelist: DEFAULT_PYTHON_IMPORT_WHITELIST,
+    selfControlTrustMode: 'normal',
+    allowSelfCodeEdit: false,
+    updateManifestUrl: '',
+    updatePublicKey: '',
     loaded: false,
 
     load: () => {
@@ -166,6 +179,12 @@ export const useSettingsStore = create<SettingsState>()(
       const enableGlobalListener = localStorage.getItem('enable_global_listener');
       const workspacePath = localStorage.getItem('workspace_path') || null;
       const pythonImportWhitelist = readStringArray('python_import_whitelist') ?? DEFAULT_PYTHON_IMPORT_WHITELIST;
+      const trustModeRaw = localStorage.getItem('self_control_trust_mode');
+      const selfControlTrustMode: TrustMode =
+        trustModeRaw === 'strict' || trustModeRaw === 'auto' ? trustModeRaw : 'normal';
+      const allowSelfCodeEdit = localStorage.getItem('allow_self_code_edit') === 'true';
+      const updateManifestUrl = localStorage.getItem('update_manifest_url') ?? '';
+      const updatePublicKey = localStorage.getItem('update_public_key') ?? '';
 
       set({
         themeMode: theme === 'dark' || theme === 'light' ? theme : 'system',
@@ -176,6 +195,10 @@ export const useSettingsStore = create<SettingsState>()(
         enableGlobalListener: enableGlobalListener !== 'false', // 默认 true
         workspacePath,
         pythonImportWhitelist,
+        selfControlTrustMode,
+        allowSelfCodeEdit,
+        updateManifestUrl,
+        updatePublicKey,
         loaded: true,
       });
     },
@@ -183,6 +206,26 @@ export const useSettingsStore = create<SettingsState>()(
     setThemeMode: (mode) => {
       localStorage.setItem('theme_mode', mode);
       set({ themeMode: mode });
+    },
+
+    setSelfControlTrustMode: (mode) => {
+      localStorage.setItem('self_control_trust_mode', mode);
+      set({ selfControlTrustMode: mode });
+    },
+
+    setAllowSelfCodeEdit: (allow) => {
+      localStorage.setItem('allow_self_code_edit', String(allow));
+      set({ allowSelfCodeEdit: allow });
+    },
+
+    setUpdateManifestUrl: (url) => {
+      localStorage.setItem('update_manifest_url', url);
+      set({ updateManifestUrl: url });
+    },
+
+    setUpdatePublicKey: (key) => {
+      localStorage.setItem('update_public_key', key);
+      set({ updatePublicKey: key });
     },
 
     setDefaultModelProvider: (id) => {

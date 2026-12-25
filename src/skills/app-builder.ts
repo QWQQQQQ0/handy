@@ -34,7 +34,7 @@ export class AppBuilderSkill implements Skill {
     this.name = config?.name ?? 'App Builder';
     this.category = config?.category ?? 'Application';
     this.description = config?.description ?? 'Save, list, update, and delete generated applications.';
-    this.tools = config?.tools?.map(t => ({ name: t.name, description: t.description, parameters: t.parameters, nameCn: t.nameCn, descriptionCn: t.descriptionCn })) ?? [];
+    this.tools = config?.tools?.map(t => ({ name: t.name, description: t.description, parameters: t.parameters, nameCn: t.nameCn, descriptionCn: t.descriptionCn, menu: t.menu })) ?? [];
     if (config?.nameCn) this.nameCn = config.nameCn;
     if (config?.descriptionCn) this.descriptionCn = config.descriptionCn;
     if (config?.categoryCn) this.categoryCn = config.categoryCn;

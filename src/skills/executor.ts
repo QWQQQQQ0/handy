@@ -11,7 +11,7 @@ import {
   restoreEchoArgs,
   type VisualFrame,
 } from '@/utils/visual-context';
-import { compressImage } from '@/utils/image';
+import { compressImageForLlm } from '@/utils/image';
 
 /** 坐标换算覆盖的工具（含拖拽/平滑移动/截图 region） */
 const FRAME_TOOLS = new Set([
@@ -95,6 +95,19 @@ export class SkillExecutor implements ISkillExecutor {
       if (tools.length > 0) result.set(skill.name, tools);
     }
     return result;
+  }
+
+  /** 按 skill id 取工具名集合——agent 亲和过滤用，避免各处抄工具名名单 */
+  toolNamesOf(skillIds: string[]): Set<string> {
+    const names = new Set<string>();
+    for (const id of skillIds) {
+      const skill = this.skills.get(id);
+      if (!skill) continue;
+      for (const t of skill.tools) {
+        if (!this.disabledTools.has(t.name)) names.add(t.name);
+      }
+    }
+    return names;
   }
 
   async executeToolCall(
@@ -211,7 +224,8 @@ export class SkillExecutor implements ISkillExecutor {
     if (typeof imageData !== 'string' || imageData.length === 0) return;
     try {
       const dataUrl = imageData.startsWith('data:') ? imageData : `data:image/bmp;base64,${imageData}`;
-      const compressed = await compressImage(dataUrl, 1024, 0.45);
+      // 画质模式统一入口：默认 1024/0.45，高清模式不裁尺寸 + 高质量（坐标帧按实际输出尺寸登记，两种模式均正确）
+      const compressed = await compressImageForLlm(dataUrl);
       if (!compressed?.dataUrl) return;
       data['image_data'] = compressed.dataUrl;
       data['format'] = 'jpeg';

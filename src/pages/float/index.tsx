@@ -1,5 +1,5 @@
 import { useState, useRef, useCallback, useEffect } from 'react';
-import { GripHorizontal, X, Minus, MessageSquare, Wrench, Clock, Circle, BookOpen, Cpu, Link, ImageIcon, Trash2, Sparkles, Settings, Globe, LoaderCircle } from 'lucide-react';
+import { GripHorizontal, X, Minus, MessageSquare, Wrench, Clock, Circle, BookOpen, Cpu, Link, ImageIcon, Trash2, Sparkles, Settings, Globe, LoaderCircle, Maximize2 } from 'lucide-react';
 import { ToolMode } from '@/stores/chat-store';
 import { useSettingsStore } from '@/stores/settings-store';
 import { getBuiltinSkill, getBuiltinExecutor, initBuiltinExecutor } from '@/skills/builtin-executor';
@@ -8,6 +8,7 @@ import type { LearningProgress } from '@/types/cache';
 import * as capabilityLearner from '@/services/capability-learner';
 import { RecorderMode } from '@/components/recorder';
 import { readLocal, writeLocal, readToolGroups, writeToolGroups } from './utils';
+import { isHdImageMode, setHdImageMode } from '@/utils/image';
 import type { FloatMode, ToolGroup } from './types';
 import ChatMode, { type ChatModeHandle } from './chat-mode';
 import TaskMode from './task-mode';
@@ -45,12 +46,14 @@ export default function FloatPage() {
   const [mode, setMode] = useState<FloatMode>(() => readLocal('float_mode', 'chat'));
   const [sendToModel, setSendToModel] = useState(() => readLocal('float_send_to_model', true));
   const [allowImagePaste, setAllowImagePaste] = useState(() => readLocal('float_allow_image_paste', true));
+  const [hdImage, setHdImage] = useState(() => isHdImageMode());
   const [noSystemPrompt, setNoSystemPrompt] = useState(() => readLocal('float_no_system_prompt', false));
   const chatModeRef = useRef<ChatModeHandle>(null);
 
   const persistMode = useCallback((v: FloatMode) => { setMode(v); writeLocal('float_mode', v); }, []);
   const persistSendToModel = useCallback((v: boolean) => { setSendToModel(v); writeLocal('float_send_to_model', v); }, []);
   const persistAllowImagePaste = useCallback((v: boolean) => { setAllowImagePaste(v); writeLocal('float_allow_image_paste', v); }, []);
+  const persistHdImage = useCallback((v: boolean) => { setHdImage(v); setHdImageMode(v); }, []);
   const persistNoSystemPrompt = useCallback((v: boolean) => { setNoSystemPrompt(v); writeLocal('float_no_system_prompt', v); }, []);
 
   // ── Tool mode (shared between Task and Watcher) ──
@@ -408,6 +411,13 @@ export default function FloatPage() {
             title={allowImagePaste ? 'Image: ON' : 'Image: OFF'}
           >
             <ImageIcon size={12} />
+          </button>
+          <button
+            onClick={() => persistHdImage(!hdImage)}
+            className={`p-1 rounded transition-colors ${hdImage ? 'text-amber-500 hover:text-amber-400' : 'text-zinc-400 hover:text-zinc-500'}`}
+            title={hdImage ? 'HD Image: ON（原图直发，token 消耗大）' : 'HD Image: OFF（自动压缩）'}
+          >
+            <Maximize2 size={12} />
           </button>
           <button
             onClick={handleLaunchBrowser}

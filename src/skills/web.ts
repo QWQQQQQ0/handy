@@ -36,7 +36,7 @@ export class WebScreenSkill implements Skill {
     this.name = config?.name ?? 'Web Screen Control';
     this.category = config?.category ?? 'Device Automation';
     this.description = config?.description ?? 'View and control web pages via browser extension or iframe.';
-    this.tools = config?.tools?.map(t => ({ name: t.name, description: t.description, parameters: t.parameters, nameCn: t.nameCn, descriptionCn: t.descriptionCn })) ?? [];
+    this.tools = config?.tools?.map(t => ({ name: t.name, description: t.description, parameters: t.parameters, nameCn: t.nameCn, descriptionCn: t.descriptionCn, menu: t.menu })) ?? [];
     if (config?.nameCn) this.nameCn = config.nameCn;
     if (config?.descriptionCn) this.descriptionCn = config.descriptionCn;
     if (config?.categoryCn) this.categoryCn = config.categoryCn;

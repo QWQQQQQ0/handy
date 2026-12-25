@@ -206,7 +206,16 @@ export function KnowledgeSkillDetail({ name, onBack }: { name: string; onBack?: 
 
 // ── SkillDetail ──
 
-export function SkillDetail({ skillId, onBack }: { skillId: string; onBack?: () => void }) {
+export function SkillDetail({ skillId, onBack, fallbackConfig, disabled, onEnable }: {
+  skillId: string;
+  onBack?: () => void;
+  /** 未启用的内置技能不在 executor / allConfigs 里，用外部传入的 DB 配置兜底渲染 */
+  fallbackConfig?: UserSkillConfig;
+  /** 技能整体被停用（enabled=0）：工具未注册，需先启用 */
+  disabled?: boolean;
+  /** 点击「启用」回调（由技能页执行 toggleSkill + 重注册） */
+  onEnable?: () => void;
+}) {
   const { allConfigs, deleteSkill } = useSkillStore();
   const t = useT();
   const storeLocale = useSettingsStore((s) => s.locale);
@@ -215,8 +224,8 @@ export function SkillDetail({ skillId, onBack }: { skillId: string; onBack?: () 
 
   // Check built-in first
   const builtinSkill = getBuiltinSkill(skillId);
-  const cfg = allConfigs.find((c) => c.id === skillId);
-  const isBuiltin = !!builtinSkill;
+  const cfg = allConfigs.find((c) => c.id === skillId) ?? fallbackConfig;
+  const isBuiltin = !!builtinSkill || !!fallbackConfig?.builtin;
   const isZh = storeLocale === 'zh' || !storeLocale;
   const name = (isZh && (builtinSkill?.nameCn || cfg?.nameCn)) || builtinSkill?.name || cfg?.name || '';
   const description = (isZh && (builtinSkill?.descriptionCn || cfg?.descriptionCn)) || builtinSkill?.description || cfg?.description || '';
@@ -265,6 +274,20 @@ export function SkillDetail({ skillId, onBack }: { skillId: string; onBack?: () 
         </div>
 
         <p className="text-[11px] text-zinc-400 dark:text-zinc-500 mb-2 font-mono">{t('skills.id')}: {skillId}</p>
+
+        {disabled && (
+          <div className="flex items-center justify-between gap-3 px-4 py-3 mb-4 rounded-lg border border-amber-200 dark:border-amber-800 bg-amber-50 dark:bg-amber-950">
+            <div>
+              <p className="text-[13px] font-medium text-amber-700 dark:text-amber-300">此技能已停用，工具未对 AI 注册</p>
+              <p className="text-[11px] text-amber-600 dark:text-amber-400">启用后下方工具才出现在 AI 工具列表，可再逐个开关。</p>
+            </div>
+            <button onClick={onEnable}
+              className="shrink-0 px-3 py-1.5 text-[12px] font-medium rounded-lg bg-blue-600 text-white hover:bg-blue-700">
+              启用
+            </button>
+          </div>
+        )}
+
         <h3 className="text-[15px] font-semibold text-zinc-800 dark:text-zinc-200 mt-6 mb-2">{t('skills.description')}</h3>
         <p className="text-[14px] text-zinc-600 dark:text-zinc-400 leading-relaxed">{description}</p>
 

@@ -28,6 +28,7 @@ export enum AgentEndpoint {
   webAgent = '/api/agent/web-agent',
   codeAgent = '/api/agent/code-agent',
   freeAgent = '/api/agent/free-agent',
+  projectAgent = '/api/agent/project-agent',
 }
 
 // ── SSE 流式事件 ──

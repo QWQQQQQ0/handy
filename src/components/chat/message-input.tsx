@@ -3,11 +3,11 @@
 'use client';
 
 import { useState, useRef, useCallback, useEffect, useMemo, ChangeEvent } from 'react';
-import { ImageIcon, ArrowUp, X, Bot, Music, Paperclip, BookOpen, Pin } from 'lucide-react';
+import { ImageIcon, ArrowUp, X, Bot, Music, Paperclip, BookOpen, Pin, Minimize2 } from 'lucide-react';
 import { useSkillStore } from '@/stores/skill-store';
 import type { MessageContent, ContentPart } from '@/types/message';
 import type { SemanticAnnotation } from '@/types/cache';
-import { compressImage } from '@/utils/image';
+import { compressImageForLlm } from '@/utils/image';
 import type { CompressedImage } from '@/utils/image';
 import { getCacheService } from '@/services/cache-service-singleton';
 import { PageKnowledgeService } from '@/services/page-knowledge';
@@ -137,6 +137,8 @@ interface MessageInputProps {
   onStop?: () => void;
   /** @ 下拉过滤：'all' 显示全部，'knowledge' 仅显示知识型 skill */
   agentTypes?: 'all' | 'knowledge';
+  /** 手动压缩上下文入口（传了才显示按钮） */
+  onCompactContext?: () => void;
 }
 
 async function processImageFiles(files: FileList | File[]): Promise<CompressedImage[]> {
@@ -151,7 +153,8 @@ async function processImageFiles(files: FileList | File[]): Promise<CompressedIm
       reader.readAsDataURL(file);
     });
     try {
-      const compressed = await compressImage(dataUrl);
+      // 画质模式统一入口：默认 1024/0.45，高清模式不裁尺寸 + 高质量
+      const compressed = await compressImageForLlm(dataUrl);
       results.push(compressed);
     } catch { /* skip */ }
   }
@@ -193,7 +196,7 @@ async function pickFiles(): Promise<FileAttachment[]> {
     }));
 }
 
-export function MessageInput({ onSend, onAgentSelect, enabled = true, hintText = '发送消息...', allowImagePaste = true, allowFileUpload = true, compact = false, onStop, agentTypes = 'all', stickyAgent, onClearStickyAgent }: MessageInputProps) {
+export function MessageInput({ onSend, onAgentSelect, enabled = true, hintText = '发送消息...', allowImagePaste = true, allowFileUpload = true, compact = false, onStop, agentTypes = 'all', stickyAgent, onClearStickyAgent, onCompactContext }: MessageInputProps) {
   const [text, setText] = useState('');
   const [pendingImages, setPendingImages] = useState<CompressedImage[]>([]);
   const [pendingAudios, setPendingAudios] = useState<AudioFile[]>([]);
@@ -559,6 +562,17 @@ export function MessageInput({ onSend, onAgentSelect, enabled = true, hintText =
               title="上传文件"
             >
               <Paperclip size={16} />
+            </button>
+          )}
+
+          {onCompactContext && (
+            <button
+              onClick={onCompactContext}
+              disabled={!enabled}
+              className="p-1.5 rounded-full bg-zinc-100 dark:bg-zinc-800 text-zinc-500 dark:text-zinc-400 hover:bg-zinc-200 dark:hover:bg-zinc-700 disabled:opacity-40"
+              title="压缩上下文（把较早的历史折成摘要，释放 token）"
+            >
+              <Minimize2 size={16} />
             </button>
           )}
         </div>

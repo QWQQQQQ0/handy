@@ -17,6 +17,11 @@ export interface ISkillExecutor {
   buildToolsForLLM(only?: Set<string> | string[]): Record<string, unknown>[];
 
   /**
+   * 按 skill id 取工具名集合（agent 亲和过滤的兜底工具集）
+   */
+  toolNamesOf(skillIds: string[]): Set<string>;
+
+  /**
    * 获取指定ID的Skill
    */
   getSkill(id: string): Skill | undefined;

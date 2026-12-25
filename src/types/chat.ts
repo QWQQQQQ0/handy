@@ -98,6 +98,8 @@ export interface ChatPanelProps extends ChatPanelFeatures {
   onDismissError?: () => void;
   onDeleteMessage?: (id: string) => void;
   onEditMessage?: (id: string, newContent: string) => void;
+  /** 手动压缩上下文。不传则在聊天 store 有活动会话时自动接上 manualCompactContext */
+  onCompactContext?: () => void;
 
   // ── 可选功能模块 ──
   confirmationState?: ConfirmationState;

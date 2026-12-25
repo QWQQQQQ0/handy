@@ -19,6 +19,9 @@ const DESKTOP_CHAT_TOOLS = new Set([
   'agent_memory_update',
   'search_chat_history',
   'recall_memory',
+  'compact_context',
+  // Knowledge base tools
+  'knowledge_search', 'knowledge_remember', 'knowledge_refresh',
   // System config tools
   'list_skills', 'toggle_skill',
   'list_models', 'switch_model', 'add_model', 'update_model',
@@ -32,6 +35,9 @@ const MOBILE_CHAT_TOOLS = new Set([
   'agent_memory_update',
   'search_chat_history',
   'recall_memory',
+  'compact_context',
+  // Knowledge base tools
+  'knowledge_search', 'knowledge_remember', 'knowledge_refresh',
   // System config tools
   'list_skills', 'toggle_skill',
   'list_models', 'switch_model', 'add_model', 'update_model',
@@ -51,12 +57,14 @@ export const AGENT_TOOL_FILTERS: Record<string, Set<string>> = {
     'generate_code', 'generate_project', 'execute_code',
     'save_code', 'list_code', 'save_app', 'save_project',
     'run_command', 'web_search', 'web_fetch',
+    'knowledge_search', 'knowledge_remember',
   ]),
   web: new Set([
     'web_search', 'web_fetch',
     'web_launch', 'web_navigate', 'web_get_interactive',
     'web_click', 'web_fill', 'web_scroll', 'web_close',
     'run_playwright_script',
+    'knowledge_search', 'knowledge_remember',
     'think', 'request_user_input', 'web_done', 'finalize',
   ]),
   document: new Set([
@@ -65,6 +73,7 @@ export const AGENT_TOOL_FILTERS: Record<string, Set<string>> = {
     'word_com_read', 'word_com_edit', 'excel_com_read', 'excel_com_edit',
     'ppt_com_read', 'ppt_com_edit',
     'read_file', 'glob_files', 'write_file',
+    'knowledge_search', 'knowledge_remember',
     'think', 'request_user_input', 'doc_done', 'finalize',
   ]),
   computeruse: new Set([
@@ -79,6 +88,7 @@ export const AGENT_TOOL_FILTERS: Record<string, Set<string>> = {
     'uia_get_interactive', 'uia_click', 'uia_type_text', 'uia_find_element',
     'uia_fingerprint', 'uia_find_element_at_point', 'uia_get_property',
     'read_file', 'write_file', 'run_command',
+    'knowledge_search', 'knowledge_remember',
     'think', 'request_user_input', 'finalize',
   ]),
   // app agent: 不限制工具，由页面能力上下文驱动

@@ -31,10 +31,23 @@ async function getHomeDir(): Promise<string> {
  * Priority: 1) User-configured setting  2) Project root /workspace  3) home/workspace
  */
 let _workspaceDir: string | null = null;
+let _resolveBaseOverride: string | null = null;
+
+/**
+ * 临时覆盖路径解析基准（如 workspace 项目聊天时指向项目目录）。
+ * 覆盖期间 getWorkspaceDir() 返回该目录——write_file/read_file/run_command 的
+ * 相对路径即解析到项目下，不依赖模型自觉传绝对路径。用完传 null 恢复。
+ */
+export function setResolveBaseOverride(dir: string | null): void {
+  _resolveBaseOverride = dir ? dir.replace(/\\/g, '/').replace(/\/+$/, '') : null;
+  if (_resolveBaseOverride) console.log(`[workspace] resolve base override: ${_resolveBaseOverride}`);
+}
+
 export function clearWorkspaceDirCache(): void {
   _workspaceDir = null;
 }
 export async function getWorkspaceDir(): Promise<string> {
+  if (_resolveBaseOverride) return _resolveBaseOverride;
   if (_workspaceDir) return _workspaceDir;
 
   // 1. 用户自定义工作目录（最高优先级）

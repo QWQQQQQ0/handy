@@ -626,6 +626,23 @@ export function handleCodeAgent(
   });
 }
 
+export function handleProjectAgent(
+  provider: ProviderConfig,
+  apiKey: string,
+  rawParams: unknown,
+): AsyncGenerator<string> {
+  const p = unwrapParams<DesktopAutomationParams>(rawParams);
+  return executeStream({
+    scenario: ModelScenario.projectAgent,
+    messages: p.messages,
+    provider,
+    apiKey,
+    tools: p.tools,
+    goal: p.goal,
+    skipCache: p.skipCache,
+  });
+}
+
 // ═══════════════════════════════════════════════════════════════
 // FreeAgentHandler（流式）
 // ═══════════════════════════════════════════════════════════════

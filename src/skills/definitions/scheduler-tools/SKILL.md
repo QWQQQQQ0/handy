@@ -32,7 +32,7 @@ tools:
       Create a persistent timer task that will automatically wake up and execute
       after a specified interval. Survives app restarts. Use when: (1) user asks
       to repeat something on a schedule, or (2) current task needs periodic
-      follow-up.
+      follow-up. Config format: spec_get("task-config").
     parameters:
       type: object
       properties:
@@ -52,6 +52,11 @@ tools:
         goal_template:
           type: string
           description: '[Required for agent_execute] The complete goal for the agent session'
+        custom_tools:
+          type: array
+          items:
+            type: string
+          description: '[Optional for agent_execute] Tool names the agent needs. Only include required tools to reduce token usage. If omitted, all tools are sent.'
         workflow_from_task_id:
           type: string
           description: '[Required for workflow] Template ID from list_recorded_workflows'
@@ -72,7 +77,7 @@ tools:
       Create a persistent screen-monitoring task that watches a desktop
       application window for visual changes. When changes are detected, triggers
       an agent session. Use for desktop app monitoring — NOT for web pages or
-      file monitoring.
+      file monitoring. Config format: spec_get("task-config").
     parameters:
       type: object
       properties:
@@ -98,6 +103,11 @@ tools:
         goal_template:
           type: string
           description: '[Required for agent_execute] Goal for analyzing the screenshot'
+        custom_tools:
+          type: array
+          items:
+            type: string
+          description: '[Optional for agent_execute] Tool names the agent needs. Only include required tools to reduce token usage. If omitted, all tools are sent.'
         workflow_from_task_id:
           type: string
           description: '[Required for workflow] Template ID from list_recorded_workflows'
@@ -146,6 +156,53 @@ tools:
       properties: {}
       required: []
 
+  - name: wait_for_screen_change
+    description: >-
+      Block and wait until a screen region visually changes. Returns when a
+      meaningful change is detected or timeout occurs. Does NOT auto-detect
+      regions — you MUST provide explicit pixel coordinates (region). Determine
+      the target region first via UIA inspection, OCR, or desktop_list_windows.
+    parameters:
+      type: object
+      properties:
+        region:
+          type: object
+          description: 'Screen region to monitor (absolute pixel coordinates)'
+          properties:
+            x:
+              type: number
+              description: Left edge X coordinate (screen absolute pixels)
+            y:
+              type: number
+              description: Top edge Y coordinate (screen absolute pixels)
+            width:
+              type: number
+              description: Region width in pixels
+            height:
+              type: number
+              description: Region height in pixels
+          required: [x, y, width, height]
+        hwnd:
+          type: number
+          description: 'Window handle for anti-occlusion capture. Optional — omit for GDI screen capture.'
+        image:
+          type: string
+          description: 'Baseline image (base64 BMP). If omitted, auto-captures current screen at the region.'
+        diff_strategy:
+          type: string
+          enum: [fast_visual, semantic_text]
+          description: 'Detection strategy. fast_visual block comparison (default), semantic_text OCR text diff.'
+        min_confidence:
+          type: number
+          description: 'Minimum confidence threshold 0-1 (default 0.9)'
+        poll_interval_ms:
+          type: number
+          description: Interval between checks in milliseconds (default 1000)
+        timeout_ms:
+          type: number
+          description: 'Max wait time in milliseconds (default 300000). Returns changed=false on timeout.'
+      required: [region]
+
 x-i18n:
   name_cn: 任务调度工具
   description_cn: 创建和管理定时任务、屏幕监控、事件监听等后台任务。
@@ -166,4 +223,7 @@ x-i18n:
     list_scheduled_tasks:
       name_cn: 列出任务
       description_cn: 列出当前所有后台任务及其状态。
+    wait_for_screen_change:
+      name_cn: 等待屏幕变更
+      description_cn: 阻塞等待屏幕区域发生视觉变化，检测到变化或超时后返回。必须提供明确的像素坐标。
 ---

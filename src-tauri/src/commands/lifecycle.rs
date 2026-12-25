@@ -1,0 +1,100 @@
+// 7c effect: sidecar-restart —— kill + respawn Node 后端子进程（src/backend/** 变更生效用）。
+// 经 Tauri IPC 调用（不走被杀的 sidecar HTTP），主程序无感。
+
+use std::process::{Child, Command, Stdio};
+
+/// Kill the current backend child (if any) and spawn a fresh one.
+/// Mirrors the spawn logic in lib.rs setup (exe_dir/dist-backend/server.cjs).
+#[tauri::command]
+pub fn restart_backend_server(
+    state: tauri::State<'_, crate::BackendProcess>,
+) -> Result<String, String> {
+    // 1) 杀旧进程
+    if let Ok(mut guard) = state.0.lock() {
+        if let Some(mut old) = guard.take() {
+            let _ = old.kill();
+            let _ = old.wait();
+        }
+    }
+
+    // 2) 起新进程（同 lib.rs setup 的路径解析）
+    let exe_dir = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_default();
+    let backend_path = exe_dir.join("dist-backend").join("server.cjs");
+    if !backend_path.exists() {
+        return Err(format!("server.cjs not found: {}", backend_path.display()));
+    }
+    let node = if cfg!(windows) { "node.exe" } else { "node" };
+    let mut cmd = Command::new(node);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x08000000); // CREATE_NO_WINDOW
+    }
+    let child: Child = cmd
+        .args([&format!("{}", backend_path.display())])
+        .current_dir(&exe_dir)
+        .env("BACKEND_PORT", "5174")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(|e| format!("failed to spawn backend: {} (path={})", e, backend_path.display()))?;
+
+    if let Ok(mut guard) = state.0.lock() {
+        *guard = Some(child);
+    }
+    Ok("backend server restarted".to_string())
+}
+
+/// 7d：运行时信息（升级 helper 计划用）——安装目录 / exe 名 / 主进程 pid。
+#[tauri::command]
+pub fn get_app_runtime_info() -> Result<serde_json::Value, String> {
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let exe_dir = exe
+        .parent()
+        .map(|d| d.to_string_lossy().to_string())
+        .unwrap_or_default();
+    let exe_name = exe
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    Ok(serde_json::json!({
+        "exeDir": exe_dir,
+        "exeName": exe_name,
+        "pid": std::process::id(),
+    }))
+}
+
+/// 7d：拉起旁路升级 helper（detached，主程序退出后继续执行换目录）。
+#[tauri::command]
+pub fn spawn_updater_helper(helper_path: String, plan_path: String) -> Result<String, String> {
+    let node = if cfg!(windows) { "node.exe" } else { "node" };
+    let mut cmd = Command::new(node);
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        // DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP —— 与主程序生命周期解耦
+        cmd.creation_flags(0x00000008 | 0x00000200);
+    }
+    cmd.args([&helper_path, &plan_path])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .spawn()
+        .map_err(|e| format!("failed to spawn updater helper: {}", e))?;
+    Ok("updater helper spawned".to_string())
+}
+
+/// 7d：主程序干净退出（升级/回滚前调用；helper 等到进程消失后换目录）。
+#[tauri::command]
+pub fn exit_app(app: tauri::AppHandle) -> Result<String, String> {
+    // 给 IPC 响应一点送达时间再退
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        app.exit(0);
+    });
+    Ok("exiting".to_string())
+}

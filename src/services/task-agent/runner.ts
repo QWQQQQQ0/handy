@@ -371,9 +371,11 @@ export class TaskAgentRunner {
               tools.push(t);
             }
           }
+          const skillTokens = requestedTools.filter((t) => t.startsWith('skill:'));
+          const skillNote = skillTokens.length > 0 ? `（含技能组 ${skillTokens.map((t) => t.slice(6)).join(', ')}）` : '';
           const summary = loaded.length > 0
-            ? `已加载 ${loaded.length} 个工具的完整定义：${loaded.map((t: any) => t.function.name).join(', ')}。现在可以直接调用这些工具了。`
-            : `未找到工具：${requestedTools.join(', ')}。请检查工具名称是否正确，可从菜单中确认。`;
+            ? `已加载 ${loaded.length} 个工具的完整定义${skillNote}：${loaded.map((t: any) => t.function.name).join(', ')}。现在可以直接调用这些工具了。`
+            : `未找到工具：${requestedTools.join(', ')}。请检查工具名或 skill:<技能id> 是否正确，可从菜单中确认。`;
           onProgress?.({ type: 'tool_start', name: tc.name, args: tc.args, turn, id: tc.id });
           const rawGatekeeper = JSON.stringify({ success: true, message: summary });
           const gk = truncateToolResult(tc.name, rawGatekeeper);

@@ -35,6 +35,7 @@ export class ChatToolsSkill implements Skill {
     // ── agent_memory_update ──
     {
       name: 'agent_memory_update',
+      menu: 'inline',
       description: 'Update the agent long-term memory. Use this to remember user preferences, facts, and important context for future conversations. Records are stored as user_profile type and persist permanently.',
       nameCn: '更新记忆',
       descriptionCn: '更新 Agent 长期记忆。用于记住用户的偏好、个人信息和重要上下文，供未来对话参考。',
@@ -53,6 +54,7 @@ export class ChatToolsSkill implements Skill {
     // ── search_chat_history ──
     {
       name: 'search_chat_history',
+      menu: 'inline',
       description: 'Search historical chat messages across all conversations. Use this to find what the user said before, recall previous discussions, or look up past context. At least one filter (keyword, conversation_id, days, or date) is required.',
       nameCn: '搜索历史聊天记录',
       descriptionCn: '搜索所有会话的历史聊天消息。用于查找用户之前说过的话、回顾之前的讨论或查找过去的上下文。至少需要一个过滤条件（keyword、conversation_id、days 或 date）。',
@@ -90,6 +92,7 @@ export class ChatToolsSkill implements Skill {
     // ── recall_memory ──
     {
       name: 'recall_memory',
+      menu: 'inline',
       description: '搜索长期记忆。用于查找用户画像信息（偏好、习惯、个人信息）、任务历史（过去的项目、完成的修复）、行为准则（跨任务的通用做事规则）、工作流经验（某类任务的具体操作流程、注意事项）、或任务经验（FreeAgent 试错总结、教训、可用模式）。当需要回忆用户之前说过的话、做过的项目、之前的经验教训时使用。',
       nameCn: '回忆长期记忆',
       descriptionCn: '搜索长期记忆中的用户画像、任务历史、行为准则、工作流经验和任务经验。用于查找用户的偏好、习惯、个人信息，或过去的项目、修复记录、经验教训等。',
@@ -104,9 +107,34 @@ export class ChatToolsSkill implements Skill {
         },
       },
     },
+    // ── compact_context ──
+    {
+      name: 'compact_context',
+      menu: 'inline',
+      description: 'Compress older conversation history into a summary to free context space, so long chats can continue. '
+        + 'The most recent messages (default 20) stay intact; everything older is archived and replaced by one summary message. '
+        + 'Originals are archived and restorable. Use when the conversation is long, tool outputs are large, or you are near the context limit.',
+      nameCn: '压缩上下文',
+      descriptionCn: '将较早的对话历史压缩为摘要以释放上下文空间，使长对话可以继续。最近的消息（默认 20 条）保持完整，更早的被归档并替换为一条摘要消息。原文已归档、可恢复。',
+      returns: '{"compacted":boolean,"folded_count":number,"kept_count":number,"before_tokens":number,"after_tokens":number,"archive_id":"..."}',
+      parameters: {
+        type: 'object',
+        properties: {
+          keep_recent: {
+            type: 'number',
+            description: 'How many of the most recent messages to keep intact (default 20, min 4, max 60). Use a smaller value if context is still too large after compression.',
+          },
+          focus: {
+            type: 'string',
+            description: 'What the summary MUST preserve: current goal, hard constraints, open items, key facts. Optional but recommended.',
+          },
+        },
+      },
+    },
     // ── think ──
     {
       name: 'think',
+      menu: 'inline',
       description: 'Record your internal reasoning before taking action. Use this to plan multi-step tasks, evaluate options, or verify your approach before executing tools.',
       nameCn: '思考',
       descriptionCn: '在执行操作前记录内部推理。用于规划多步骤任务、评估选项或验证方案。',
@@ -121,6 +149,7 @@ export class ChatToolsSkill implements Skill {
     // ── request_user_input ──
     {
       name: 'request_user_input',
+      menu: 'inline',
       description: 'Ask the user for input when you encounter a login form, password prompt, captcha, payment page, or any situation requiring information only the user can provide. Do NOT use this if the user already told you what to enter.',
       nameCn: '请求用户输入',
       descriptionCn: '遇到登录、密码、验证码、支付等需要用户提供信息的场景时，暂停并请求用户输入。如果用户已在原始请求中明确告知了要输入的内容，则不要使用此工具。',
@@ -148,6 +177,7 @@ export class ChatToolsSkill implements Skill {
     // ── finalize ──
     {
       name: 'finalize',
+      menu: 'inline',
       description: 'Mark the current task as complete and provide a summary of what was accomplished. Always call this when you have finished the user\'s request.',
       nameCn: '完成任务',
       descriptionCn: '标记当前任务完成并提供总结。完成用户请求后务必调用此工具。',
@@ -159,9 +189,28 @@ export class ChatToolsSkill implements Skill {
         required: ['summary'],
       },
     },
-    // ── store_experience（仅 FreeAgent 可用，由 FREE_AGENT_TOOLS 白名单控制） ──
+    // ── propose_project_plan（项目创建向导用） ──
+    {
+      name: 'propose_project_plan',
+      description: 'Submit a project creation plan. Call this after clarifying the user\'s needs: propose the project goal, kind, project-level prompt, suggested tool whitelist, and suggested session breakdown. The frontend will present this plan for the user to confirm. Prompt writing guide: spec_get("agent-prompt").',
+      nameCn: '提交项目计划',
+      descriptionCn: '提交项目创建计划。澄清需求后调用：提出项目目标、类型、项目级 prompt、建议工具白名单、建议会话划分。前端会呈现该计划供用户确认。prompt 写法见 spec_get("agent-prompt")。',
+      parameters: {
+        type: 'object',
+        properties: {
+          goal: { type: 'string', description: '一句话目标摘要' },
+          kind: { type: 'string', description: '项目类型（自由文本：写作/研究/自动化/软件/知识整理…）' },
+          project_prompt: { type: 'string', description: '项目级 system prompt 正文（目标、约束、风格、规则）' },
+          tools: { type: 'array', items: { type: 'string' }, description: '建议的工具白名单（工具名数组）' },
+          sessions: { type: 'array', items: { type: 'object', properties: { title: { type: 'string' }, goal: { type: 'string' } } }, description: '建议的会话划分（阶段列表）' },
+        },
+        required: ['goal', 'kind', 'project_prompt', 'tools'],
+      },
+    },
+    // ── store_experience（FreeAgent 任务经验闭环；危险判定走 runSelfAdmin danger-level 机制） ──
     {
       name: 'store_experience',
+      menu: 'inline',
       description: 'Store lessons learned from this task. Two categories — choose ONE:\n'
         + '1. "agent_heuristic" (行为风格): A GENERAL rule about HOW to work effectively. Applies across ALL tasks. Examples: "修改代码前先用 read_file 确认当前内容", "遇到报错先看错误日志不要盲目重试". Only for rules that would help in ANY future task. importance >= 8 required. Max 8 rules total — rare, high-quality only.\n'
         + '2. "task_workflow" (行为方法): A specific workflow for a TYPE of task. Examples: "抓取 SPA 网页时先用 web_fetch 试，失败则用 Playwright", "处理 Excel 文件应先 office_detect→sync→com_read→处理后→com_edit→save". Fill workflow steps, toolSignature, triggerPatterns, tags carefully — these determine whether the workflow can be FOUND later.\n'
@@ -209,6 +258,8 @@ export class ChatToolsSkill implements Skill {
           return this.handleDeleteChatMessages(params);
         case 'recall_memory':
           return this.handleRecallMemory(params);
+        case 'compact_context':
+          return this.handleCompactContext(params);
         case 'think':
           return SkillOk(`Thought recorded: ${(params['thought'] as string)?.substring(0, 200) ?? '(empty)'}`);
         case 'request_user_input':
@@ -217,8 +268,22 @@ export class ChatToolsSkill implements Skill {
             message: params['message'] as string,
             fields: params['fields'],
           });
-        case 'finalize':
-          return SkillOk((params['summary'] as string) ?? 'Task completed.', { finalized: true });
+        case 'finalize': {
+          const summary = (params['summary'] as string) ?? 'Task completed.';
+          // 任务完成 → 知识库 work_record（异步非致命，agent-artifact 摄取）
+          if (summary && summary !== 'Task completed.') {
+            import('@/services/knowledge-base').then(({ getKnowledgeBase }) =>
+              getKnowledgeBase().recordAgentTask({
+                taskId: `finalize:${Date.now()}`,
+                goal: summary.slice(0, 60),
+                summary,
+              }),
+            ).catch(() => { /* 非致命 */ });
+          }
+          return SkillOk(summary, { finalized: true });
+        }
+        case 'propose_project_plan':
+          return SkillOk('Project plan submitted.', { plan: params });
         case 'store_experience': {
           const { storeAgentExperience } = await import('@/services/task-memory');
           const category = (params['category'] as string) ?? 'agent_heuristic';
@@ -523,6 +588,76 @@ export class ChatToolsSkill implements Skill {
       return SkillOk(summary, { memories: results, total: results.length });
     } catch (e) {
       return SkillFail(`recall_memory failed: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  }
+
+  // ── compact_context ──
+  //
+  // 把较早的历史折叠成一条摘要消息并持久化（原文进 context_archives），
+  // 让已达 token 上限的对话能继续。Skill.execute 只收 (toolName, params)，
+  // 所以会话上下文从 chat store 取，provider/apiKey 自解析（照抄 app-manage.resolveLlm）。
+  private async handleCompactContext(params: Record<string, unknown>): Promise<SkillResult> {
+    try {
+      const { useChatStore } = await import('@/stores/chat/index');
+      const st = useChatStore.getState();
+
+      const conv = st.activeConversation;
+      if (!conv) return SkillFail('没有活动会话，无法压缩上下文。');
+
+      // 禁止跨会话压缩：streamingConversationId 指向别的会话时，本会话历史可能正被别处读取
+      if (st.streamingConversationId && st.streamingConversationId !== conv.id) {
+        return SkillFail('另一个会话正在生成中，为避免历史被并发改写，本次压缩已取消。');
+      }
+
+      if (st.messages.length <= 8) {
+        return SkillOk('无需压缩', { compacted: false, reason: 'not_enough_messages' });
+      }
+
+      let provider: import('@/types/provider').ProviderConfig | undefined;
+      let apiKey = '';
+      try {
+        const { useModelConfigStore } = await import('@/stores/model-config-store');
+        await useModelConfigStore.getState().load();
+        provider = useModelConfigStore.getState().defaultConfig();
+        if (provider) apiKey = await useModelConfigStore.getState().getApiKey(provider.id, '');
+      } catch { /* fallthrough */ }
+      if (!provider || !apiKey) return SkillFail('压缩需要可用的模型 API Key，请先在模型配置里设置。');
+
+      const { compactConversation, clampKeepRecent } = await import('@/services/context-compaction');
+      const result = await compactConversation({
+        conversationId: conv.id,
+        messages: st.messages,
+        keepRecent: clampKeepRecent(params['keep_recent']),
+        focus: typeof params['focus'] === 'string' ? (params['focus'] as string) : undefined,
+        reason: 'tool',
+        provider,
+        apiKey,
+        model: provider.model,
+      });
+
+      if (!result.ok) return SkillFail(`压缩失败: ${result.error}`);
+      if (!result.compacted) return SkillOk('无需压缩', { compacted: false, reason: result.error || 'nothing_to_fold' });
+
+      const isStreaming = st.isStreaming && st.streamingConversationId === conv.id;
+      const note = isStreaming
+        ? '注意：当前运行中的 Agent 内部上下文不受影响，本次压缩对下一次发送生效。'
+        : '';
+
+      return SkillOk(
+        `已压缩 ${result.foldedCount} 条历史消息为摘要（最近 ${result.keptCount} 条保留）。`
+        + `原文已归档，archive_id=${result.archiveId}。`
+        + `预估 token：${result.beforeTokens} → ${result.afterTokens}。${note}`,
+        {
+          compacted: true,
+          folded_count: result.foldedCount,
+          kept_count: result.keptCount,
+          before_tokens: result.beforeTokens,
+          after_tokens: result.afterTokens,
+          archive_id: result.archiveId,
+        },
+      );
+    } catch (e) {
+      return SkillFail(`compact_context failed: ${e instanceof Error ? e.message : String(e)}`);
     }
   }
 }

@@ -14,7 +14,14 @@ import { BuiltinSource } from '@/skills/sources/builtin-source';
 import { DirectorySource } from '@/skills/sources/directory-source';
 import type { KnowledgeSkillInfo } from '@/skills/sources/types';
 
-function rowToConfig(row: SkillRow): UserSkillConfig {
+/**
+ * 自控技能 ID（SELF_CONTROL_PLAN）：skills 表 enabled 是它们的天然功能开关——
+ * 首次同步默认 0（关门，不出现在任何 LLM 工具列表），用户在技能页开启后保留。
+ * 其余内置技能保持原行为（同步时固定 enabled=1）。
+ */
+export const SELF_CONTROL_SKILL_IDS = ['app_observe', 'app_manage', 'app_evolve'];
+
+export function rowToConfig(row: SkillRow): UserSkillConfig {
   return {
     id: row.id,
     name: row.name,
@@ -140,8 +147,8 @@ export const useSkillStore = create<SkillState>()(
         const isBuiltin = sc.name === legacyId || [
           'code_tools','desktop_screen','desktop_uia','web_screen',
           'phone_screen','app_builder','office_doc','system_config',
-          'chat_tools','scheduler_tools'
-        ].includes(legacyId);
+          'chat_tools','scheduler_tools','knowledge_tools'
+        ].includes(legacyId) || SELF_CONTROL_SKILL_IDS.includes(legacyId);
         const row = configToRow({
           id: legacyId,
           name: sc.name,
@@ -158,6 +165,13 @@ export const useSkillStore = create<SkillState>()(
           license: sc.license,
           compatibility: sc.compatibility,
         });
+        // 自控技能：enabled 保留用户开关，首次默认 0（关门）
+        if (SELF_CONTROL_SKILL_IDS.includes(legacyId)) {
+          const existing = await db.query<{ enabled: number }>(
+            'SELECT enabled FROM skills WHERE id = ?', [legacyId],
+          );
+          row.enabled = existing.length > 0 ? existing[0].enabled : 0;
+        }
         await db.execute(
           `INSERT OR REPLACE INTO skills
            (id, name, description, category, schema_json, enabled, builtin,
@@ -219,8 +233,24 @@ export const useSkillStore = create<SkillState>()(
     updateSkill: async (config) => {
       const db = await getDB();
       const row = configToRow({ ...config, builtin: config.builtin });
+
+      // 7a 代码版本化：改前把旧实现完整快照存入 skill_code_history（append-only，rollback 靠它）
+      try {
+        const cur = await db.query<SkillRow & { version?: number }>(
+          'SELECT * FROM skills WHERE id = ?', [config.id],
+        );
+        if (cur.length > 0) {
+          await db.execute(
+            'INSERT INTO skill_code_history (skill_id, version, code, saved_at) VALUES (?,?,?,?)',
+            [config.id, cur[0].version ?? 1, JSON.stringify(rowToConfig(cur[0])), Math.floor(Date.now() / 1000)],
+          );
+        }
+      } catch (e) {
+        console.warn('[skill-store] history snapshot failed (non-fatal):', e);
+      }
+
       await db.execute(
-        "UPDATE skills SET name=?, description=?, schema_json=?, steps_json=?, implementation=?, exposed_to_ai=?, skill_dir=?, license=?, compatibility=?, updated_at=datetime('now') WHERE id=?",
+        "UPDATE skills SET name=?, description=?, schema_json=?, steps_json=?, implementation=?, exposed_to_ai=?, skill_dir=?, license=?, compatibility=?, version=COALESCE(version,1)+1, updated_at=datetime('now') WHERE id=?",
         [row.name, row.description, row.schema_json, row.steps_json, row.implementation, row.exposed_to_ai, row.skill_dir, row.license, row.compatibility, row.id],
       );
       const skill = new UserDefinedSkill(config);

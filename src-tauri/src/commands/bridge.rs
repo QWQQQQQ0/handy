@@ -89,6 +89,12 @@ impl PythonBridge {
         })
     }
 
+    /// Kill the Python engine process (7c effect: engine-restart 前半段)。
+    pub fn shutdown(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+
     /// Send a JSON Line request and read the response (blocking I/O).
     pub fn send(&mut self, tool: &str, params: serde_json::Value) -> Result<serde_json::Value, String> {
         let request = serde_json::json!({
@@ -189,6 +195,30 @@ pub async fn prewarm_python_engine(
     )
     .await?;
     Ok("Python engine started".into())
+}
+
+/// 7c effect: engine-restart —— kill + respawn Python 引擎子进程（python-engine/** 变更生效用）。
+/// 主程序无感；下一次 bridge 调用走新进程。
+#[tauri::command]
+pub async fn restart_python_engine(
+    state: tauri::State<'_, BridgeState>,
+) -> Result<String, String> {
+    // 杀旧进程
+    {
+        let mut guard = state.bridge.lock().map_err(|e| e.to_string())?;
+        if let Some(mut old) = guard.take() {
+            old.shutdown();
+        }
+    }
+    // 起新进程（start 内含 ready 握手）
+    let bridge = tauri::async_runtime::spawn_blocking(move || PythonBridge::start())
+        .await
+        .map_err(|e| format!("join error: {}", e))??;
+    {
+        let mut guard = state.bridge.lock().map_err(|e| e.to_string())?;
+        *guard = Some(bridge);
+    }
+    Ok("Python engine restarted".into())
 }
 
 /// Check if the Chrome extension is connected via WebSocket.

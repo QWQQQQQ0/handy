@@ -79,6 +79,9 @@ interface ChatState {
   deleteMessage: (messageId: string) => Promise<void>;
   editMessage: (messageId: string, newContent: string) => Promise<void>;
 
+  // Actions — 上下文压缩（手动触发，UI 按钮用）
+  manualCompactContext: (keepRecent?: number) => Promise<import('@/services/context-compaction').CompactResult | null>;
+
   // Actions — streaming
   sendMessage: (content: MessageContent, password?: string, options?: SendMessageOptions) => Promise<void>;
   stopChat: () => void;
@@ -141,13 +144,16 @@ export const useChatStore = create<ChatState>()(
 
     loadMessages: async (conversationId) => {
       const db = await getDB();
+      // 排除已折叠的行（compacted=1）：让 reload 后的转写与模型看到的一致。
+      // 注意这会撤销旧的 MAX_MESSAGES 裁剪效果问题——原文仍在 messages + context_archives 里可查可恢复。
       const rows = await db.query<{
         id: string; conversation_id: string; role: string; content: string;
         timestamp: string; reasoning_content: string | null;
         tool_calls: string | null; tool_call_id: string | null;
         agent_internal: number | null; agent_type: string | null;
+        context_summary: number | null;
       }>(
-        'SELECT * FROM messages WHERE conversation_id = ? ORDER BY timestamp ASC',
+        'SELECT * FROM messages WHERE conversation_id = ? AND (compacted IS NULL OR compacted = 0) ORDER BY timestamp ASC',
         [conversationId]
       );
       const messages = rows.map((r) => {
@@ -161,6 +167,7 @@ export const useChatStore = create<ChatState>()(
           reasoning_content: r.reasoning_content || undefined,
           _agentInternal: r.agent_internal === 1 || undefined,
           _agentType: r.agent_type || undefined,
+          _contextSummary: r.context_summary === 1 || undefined,
         };
         if (r.tool_calls) {
           try { msg.toolCalls = JSON.parse(r.tool_calls); } catch { /* ignore */ }
@@ -225,7 +232,11 @@ export const useChatStore = create<ChatState>()(
       const idsToDelete = new Set<string>();
       idsToDelete.add(messageId);
 
-      if (msgs[targetIdx].role === 'user') {
+      // 压缩摘要消息是 role:'user' 且位于转写开头，若走下面的级联会把整个保留区删空。
+      // 特判：只删这一行本身。
+      const isContextSummary = msgs[targetIdx]._contextSummary === true;
+
+      if (!isContextSummary && msgs[targetIdx].role === 'user') {
         for (let i = targetIdx + 1; i < msgs.length; i++) {
           const m = msgs[i];
           if (m.role === 'user') break;
@@ -249,6 +260,10 @@ export const useChatStore = create<ChatState>()(
       const targetIdx = msgs.findIndex((m) => m.id === messageId);
       if (targetIdx < 0) return;
 
+      // 压缩摘要禁止编辑：editMessage 会删掉全部后续消息再重发，
+      // 摘要位于转写开头，编辑它等于清空整个保留区。
+      if (msgs[targetIdx]._contextSummary) return;
+
       const subsequentIds = msgs.slice(targetIdx + 1).map((m) => m.id);
 
       set((s) => {
@@ -269,6 +284,60 @@ export const useChatStore = create<ChatState>()(
       }
 
       get().sendMessage(newContent, undefined, { skipAddUserMessage: true });
+    },
+
+    manualCompactContext: async (keepRecent?: number) => {
+      const s = get();
+      if (s.isStreaming) {
+        set({ error: '对话进行中，无法压缩上下文' });
+        return null;
+      }
+      const conv = s.activeConversation;
+      if (!conv) {
+        set({ error: '没有活动会话' });
+        return null;
+      }
+      if (s.messages.length <= 12) {
+        set({ error: '当前对话太短，无需压缩' });
+        return null;
+      }
+
+      // 自解析 provider + apiKey（照抄 app-manage.resolveLlm 的模式，零接线）
+      let provider: import('@/types/provider').ProviderConfig | undefined;
+      let apiKey = '';
+      try {
+        const { useModelConfigStore } = await import('@/stores/model-config-store');
+        await useModelConfigStore.getState().load();
+        provider = useModelConfigStore.getState().defaultConfig();
+        if (provider) apiKey = await useModelConfigStore.getState().getApiKey(provider.id, '');
+      } catch { /* fallthrough */ }
+
+      if (!provider || !apiKey) {
+        set({ error: '压缩需要可用的模型 API Key，请先在模型配置里设置' });
+        return null;
+      }
+
+      const { compactConversation } = await import('@/services/context-compaction');
+      const result = await compactConversation({
+        conversationId: conv.id,
+        messages: get().messages,
+        keepRecent,
+        reason: 'manual',
+        provider,
+        apiKey,
+        model: provider.model,
+      });
+
+      if (!result.ok) {
+        set({ error: result.error || '压缩失败' });
+        return null;
+      }
+      if (!result.compacted) {
+        set({ error: result.error || '无可折叠的历史' });
+        return null;
+      }
+      set({ error: null });
+      return result;
     },
 
     confirmToolCall: async () => {

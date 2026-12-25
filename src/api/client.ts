@@ -10,7 +10,7 @@ import { getLLMCallCache, storeLLMCallCache } from '@/services/cache-service';
 import type { LLMMessage } from '@/types/message';
 import systemPrompts from '@/config/system-prompts.json';
 import { getMemoryCompressor } from '@/services/memory-compressor';
-import { compressImage } from '@/utils/image';
+import { compressImage, compressImageForLlm, isHdImageMode, needsLlmNormalization } from '@/utils/image';
 
 // ── 系统提示词（前端注入，用户可编辑） ──
 
@@ -24,6 +24,7 @@ const ENDPOINT_PROMPT_KEY: Record<string, keyof typeof systemPrompts> = {
   [AgentEndpoint.webAgent]: 'webAutomation',
   [AgentEndpoint.codeAgent]: 'codeAgent',
   [AgentEndpoint.freeAgent]: 'freeAgent',
+  [AgentEndpoint.projectAgent]: 'projectAgent',
 };
 
 async function injectSystemPrompt(
@@ -35,6 +36,14 @@ async function injectSystemPrompt(
   const key = ENDPOINT_PROMPT_KEY[endpoint];
   if (!key) return messages;
   let prompt = systemPrompts[key] as string;
+  // STEP 6 系统提示覆盖层：命中 override 则替换正文（只换正文；
+  // {menu} 占位符、协议段仍由下方拼装强制注入，写入时结构校验兜底）
+  try {
+    const { getPromptOverride, refreshOverrideCache } = await import('@/services/system-prompt-overrides');
+    await refreshOverrideCache();
+    const o = await getPromptOverride(key);
+    if (o) prompt = o.text;
+  } catch { /* 覆盖层不可用 → 出厂默认，零影响 */ }
   if (goal) prompt = prompt.replaceAll('{goal}', goal);
 
   // 动态注入工具菜单（FreeAgent 渐进式披露）
@@ -78,20 +87,33 @@ async function injectSystemPrompt(
 // ⚠️ 只压缩画质（BMP→JPEG / JPEG 重编码），不裁剪尺寸。
 // 尺寸裁剪 + 坐标还原是 computer agent 自己的职责（runner.ts、desktop-automation-agent.ts），
 // 外部 skill 不知道坐标还原机制，裁剪会导致坐标错位。
+//
+// 画质模式（全局开关，浮窗可切）：
+// - 默认：JPEG 0.45 有损重编码，省 token
+// - 高清：不再有损重编码（图片在入口处已按高清参数处理），只做 BMP/超限兜底
 
 const QUALITY_ONLY_MAX_DIM = 10000; // 远大于任何屏幕分辨率，确保不触发尺寸裁剪
 
 async function compressMessageImages(messages: LLMMessage[]): Promise<number> {
   let count = 0;
+  const hd = isHdImageMode();
   for (const msg of messages) {
     const content = msg.content;
     if (!Array.isArray(content)) continue;
     for (const part of content) {
       if (part.type === 'image_url' && part.image_url?.url?.startsWith('data:')) {
         try {
-          const compressed = await compressImage(part.image_url.url, QUALITY_ONLY_MAX_DIM, 0.45);
-          part.image_url.url = compressed.dataUrl;
-          count++;
+          if (hd) {
+            // 高清模式：仅在必要时归一化（BMP 转 JPEG / 超限降档），否则原样透传
+            if (needsLlmNormalization(part.image_url.url)) {
+              part.image_url.url = (await compressImageForLlm(part.image_url.url)).dataUrl;
+              count++;
+            }
+          } else {
+            const compressed = await compressImage(part.image_url.url, QUALITY_ONLY_MAX_DIM, 0.45);
+            part.image_url.url = compressed.dataUrl;
+            count++;
+          }
         } catch {
           // 压缩失败保留原始 URL — 比不发图好
         }
@@ -99,7 +121,7 @@ async function compressMessageImages(messages: LLMMessage[]): Promise<number> {
     }
   }
   if (count > 0) {
-    console.log(`[apiClient] 🗜 compressed ${count} screenshot(s) before LLM call (quality only, no resize)`);
+    console.log(`[apiClient] 🗜 compressed ${count} screenshot(s) before LLM call (${hd ? 'HD mode, normalize only' : 'quality only, no resize'})`);
   }
   return count;
 }
@@ -199,8 +221,14 @@ export async function* apiStreamCompat(
   const goal = params['goal'] as string | undefined;
   const systemExtra = params['systemPromptExtra'] as string | undefined;
   const skipPrompt = params['noSystemPrompt'] === true;
-  if (rawMessages.length > 0 && !skipPrompt) {
-    params = { ...params, messages: await injectSystemPrompt(endpoint, rawMessages, goal, systemExtra) };
+  // override_base_prompt：项目 prompt 完全替换静态 base（跳过 base 构建，直接当 system prompt）
+  const overridePrompt = params['systemPromptOverride'] as string | undefined;
+  if (rawMessages.length > 0) {
+    if (typeof overridePrompt === 'string') {
+      params = { ...params, messages: [{ role: 'system', content: overridePrompt }, ...rawMessages] };
+    } else if (!skipPrompt) {
+      params = { ...params, messages: await injectSystemPrompt(endpoint, rawMessages, goal, systemExtra) };
+    }
   }
   const messages = (params['messages'] as LLMMessage[]) ?? [];
   // 集中压缩所有截图 — 确保任何代码路径注入的图片都不会跳过压缩

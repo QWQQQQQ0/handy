@@ -50,6 +50,7 @@ export class UserDefinedSkill implements Skill {
       parameters: t.parameters,
       nameCn: t.nameCn,
       descriptionCn: t.descriptionCn,
+      menu: t.menu,
     }));
   }
 

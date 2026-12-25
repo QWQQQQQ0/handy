@@ -182,6 +182,7 @@ export class SkillMdAdapter implements Skill {
       returns: t.returns,
       nameCn: toolI18n?.name_cn ?? t.nameCn,
       descriptionCn: toolI18n?.description_cn ?? t.descriptionCn,
+      menu: t.menu,
     };
   }
 

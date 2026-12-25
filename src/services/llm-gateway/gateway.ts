@@ -9,6 +9,12 @@ import type { LLMAdapter } from '@/adapters/types';
 import type { LLMMessage, ToolCallResponse } from '@/types/message';
 import type { ProviderConfig } from '@/types/provider';
 import systemPrompts from '@/config/system-prompts.json';
+import { getOverrideSync } from '@/services/prompt-override-cache';
+
+/** 取生效提示正文（STEP 6 覆盖层）：同步缓存命中用 override，否则出厂默认。缓存未加载=零影响。 */
+function promptOf(key: string): string {
+  return getOverrideSync(key) ?? (systemPrompts as Record<string, string>)[key] ?? '';
+}
 // LLM 缓存存储和命中检查已全部移至前端 client.ts
 import type { IModelService } from '@/interfaces/model-service';
 import { saveImagesBeforeLLMCall } from '@/utils/save-images';
@@ -34,6 +40,9 @@ export enum ModelScenario {
   webAgent = 'webAgent',
   codeAgent = 'codeAgent',
   freeAgent = 'freeAgent',
+  projectAgent = 'projectAgent',
+  /** 上下文压缩摘要生成（compact_context / 超限自救） */
+  compaction = 'compaction',
 }
 
 export interface LengthCheckResult {
@@ -43,7 +52,7 @@ export interface LengthCheckResult {
   warning?: string;
 }
 
-const MAX_TOKENS_PER_SCENARIO: Record<ModelScenario, number> = {
+export const MAX_TOKENS_PER_SCENARIO: Record<ModelScenario, number> = {
   [ModelScenario.desktopAutomation]: 16000,
   [ModelScenario.webAutomation]: 16000,
   [ModelScenario.phoneAutomation]: 16000,
@@ -60,8 +69,10 @@ const MAX_TOKENS_PER_SCENARIO: Record<ModelScenario, number> = {
   [ModelScenario.webAgent]: 96000,
   [ModelScenario.codeAgent]: 96000,
   [ModelScenario.freeAgent]: 96000,
+  [ModelScenario.projectAgent]: 96000,
   [ModelScenario.adminAgent]: 16000,
   [ModelScenario.complexityJudge]: 8000,
+  [ModelScenario.compaction]: 96000,
 };
 
 // ── 缓存响应拆分 ──
@@ -177,6 +188,45 @@ function logRequest(
   _prevRequestSig = sig;
 }
 
+// ── Token 估算（独立函数，供 gateway 之外的调用方复用：压缩触发判定等） ──
+
+/**
+ * 单个图片段记账字符数（≈1000 tokens）。
+ * 不按 base64 长度算：既避免旧实现把大图封顶到 8000 的严重低估，
+ * 也避免 base64/2 造成的病态放大。
+ */
+export const IMAGE_CHARS_PER_PART = 2000;
+
+/** 估算一段消息列表的 token 数（chars/2 启发式） */
+export function estimateTokensOf(messages: LLMMessage[]): number {
+  let chars = 0;
+  for (const m of messages) {
+    const c = m.content;
+    if (typeof c === 'string') {
+      chars += c.length;
+    } else if (Array.isArray(c)) {
+      for (const part of c) {
+        if (part && typeof part === 'object' && 'type' in part) {
+          if (part.type === 'text') chars += part.text?.length ?? 0;
+          else if (part.type === 'image_url') chars += IMAGE_CHARS_PER_PART;
+          else chars += IMAGE_CHARS_PER_PART;
+        }
+      }
+    }
+    if (m.toolCalls) chars += JSON.stringify(m.toolCalls).length;
+  }
+  return Math.floor(chars / 2);
+}
+
+// ── 长度超限错误识别（供调用方做「压缩后重试」判定） ──
+
+/** checkLength 失败告警的固定前缀，勿改文案 */
+export const LENGTH_LIMIT_PREFIX = '内容过长';
+
+export function isLengthLimitError(msg: string | null | undefined): boolean {
+  return typeof msg === 'string' && msg.startsWith(LENGTH_LIMIT_PREFIX);
+}
+
 // ── LlmGateway ──
 
 export class LlmGateway implements IModelService {
@@ -196,56 +246,62 @@ export class LlmGateway implements IModelService {
     let base: string;
     switch (scenario) {
       case ModelScenario.chat:
-        base = extra ? `${systemPrompts.chat}\n\n${extra}` : systemPrompts.chat;
+        base = extra ? `${promptOf('chat')}\n\n${extra}` : promptOf('chat');
         break;
       case ModelScenario.desktopAutomation:
-        base = systemPrompts.desktopAutomation.replaceAll('{goal}', goal);
+        base = promptOf('desktopAutomation').replaceAll('{goal}', goal);
         break;
       case ModelScenario.webAutomation:
-        base = systemPrompts.webAutomation.replaceAll('{goal}', goal);
+        base = promptOf('webAutomation').replaceAll('{goal}', goal);
         break;
       case ModelScenario.phoneAutomation:
-        base = systemPrompts.phoneAutomation.replaceAll('{goal}', goal);
+        base = promptOf('phoneAutomation').replaceAll('{goal}', goal);
         break;
       case ModelScenario.watcherResponse:
-        base = systemPrompts.watcherResponse.replaceAll('{goal}', goal);
+        base = promptOf('watcherResponse').replaceAll('{goal}', goal);
         break;
       case ModelScenario.watcher:
       case ModelScenario.raw:
         base = extra ?? '';
         break;
       case ModelScenario.recorderAnalysis:
-        base = systemPrompts.recorderAnalysis ?? '';
+        base = promptOf('recorderAnalysis') ?? '';
         break;
       case ModelScenario.codeGeneration:
-        base = systemPrompts.codeGeneration;
+        base = promptOf('codeGeneration');
         break;
       case ModelScenario.codeIteration:
-        base = systemPrompts.codeIteration;
+        base = promptOf('codeIteration');
         break;
       case ModelScenario.adminAgent:
-        base = systemPrompts.adminAgent.replace('{tools_list}', extra ?? '');
+        base = promptOf('adminAgent').replace('{tools_list}', extra ?? '');
         break;
       case ModelScenario.complexityJudge:
-        base = systemPrompts.complexityJudge.replace('{user_request}', goal).replace('{existing_tools}', extra ?? '');
+        base = promptOf('complexityJudge').replace('{user_request}', goal).replace('{existing_tools}', extra ?? '');
         break;
       case ModelScenario.taskDecomposer:
-        base = systemPrompts.taskDecomposer;
+        base = promptOf('taskDecomposer');
         break;
       case ModelScenario.taskVerifier:
-        base = systemPrompts.taskVerifier;
+        base = promptOf('taskVerifier');
         break;
       case ModelScenario.docAgent:
-        base = (systemPrompts as Record<string, string>).docAgent ?? systemPrompts.chat;
+        base = promptOf('docAgent') || promptOf('chat');
         break;
       case ModelScenario.webAgent:
-        base = systemPrompts.webAutomation.replaceAll('{goal}', goal);
+        base = promptOf('webAutomation').replaceAll('{goal}', goal);
         break;
       case ModelScenario.codeAgent:
-        base = (systemPrompts as Record<string, string>).codeAgent ?? systemPrompts.chat;
+        base = promptOf('codeAgent') || promptOf('chat');
         break;
       case ModelScenario.freeAgent:
-        base = (systemPrompts as Record<string, string>).freeAgent ?? systemPrompts.chat;
+        base = promptOf('freeAgent') || promptOf('chat');
+        break;
+      case ModelScenario.projectAgent:
+        base = promptOf('projectAgent') || promptOf('codeAgent') || promptOf('chat');
+        break;
+      case ModelScenario.compaction:
+        base = promptOf('contextCompaction');
         break;
     }
     if (requiredTool) {
@@ -262,24 +318,14 @@ export class LlmGateway implements IModelService {
   // ── Tokens 估算 ──
 
   estimateTokens(messages: LLMMessage[]): number {
-    let chars = 0;
-    for (const m of messages) {
-      const c = m.content;
-      if (typeof c === 'string') {
-        chars += c.length > 8000 ? 8000 : c.length;
-      } else if (Array.isArray(c)) {
-        chars += JSON.stringify(c).length > 8000 ? 8000 : JSON.stringify(c).length;
-      }
-      if (m.toolCalls) chars += JSON.stringify(m.toolCalls).length;
-    }
-    return Math.floor(chars / 2);
+    return estimateTokensOf(messages);
   }
 
   checkLength(scenario: ModelScenario, messages: LLMMessage[]): LengthCheckResult {
     const maxTokens = MAX_TOKENS_PER_SCENARIO[scenario] ?? 32000;
     const estimated = this.estimateTokens(messages);
     if (estimated > maxTokens) {
-      return { ok: false, estimatedTokens: estimated, maxTokens, warning: `内容过长：预估 ${estimated} tokens，上限 ${maxTokens} tokens。` };
+      return { ok: false, estimatedTokens: estimated, maxTokens, warning: `${LENGTH_LIMIT_PREFIX}：预估 ${estimated} tokens，上限 ${maxTokens} tokens。` };
     }
     return { ok: true, estimatedTokens: estimated, maxTokens };
   }

@@ -35,6 +35,7 @@ usage: |-
 
 tools:
   - name: desktop_screenshot
+    menu: inline
     description: >-
       Take a screenshot. ALWAYS prefer hwnd (window-only capture = smaller
       image, faster LLM analysis, less noise). Only use fullscreen when you

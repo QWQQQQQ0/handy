@@ -10,7 +10,7 @@ export function agentApiPlugin(): Plugin {
       // 在 Vite 服务器完全就绪后注册中间件
       // 使用 server.ssrLoadModule 通过 Vite 的模块解析加载后端 handler
       server.middlewares.use(async (req, res, next) => {
-        if (!req.url?.startsWith('/api/agent/')) {
+        if (!req.url?.startsWith('/api/agent/') && !req.url?.startsWith('/mcp/')) {
           next();
           return;
         }

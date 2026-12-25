@@ -1,10 +1,36 @@
 import type { ChatMessage, MessageContent, LLMMessage } from '@/types/message';
 import type { ToolCallEntry } from '@/types/chat';
 import type { SQLiteAdapter } from '@/db/adapter';
+import type { ProviderConfig } from '@/types/provider';
 import { serializeContent } from '@/utils/content';
 import { useSettingsStore } from '@/stores/settings-store';
 import { ToolMode, getChatBasicTools, getAgentToolFilter, getAgentEndpoint } from './tool-config';
 import { truncateToolResult } from '@/utils/content';
+import { buildLLMHistory } from './build-llm-history';
+import {
+  ModelScenario,
+  MAX_TOKENS_PER_SCENARIO,
+  estimateTokensOf,
+  isLengthLimitError,
+} from '@/services/llm-gateway/gateway';
+import { compactConversation, DEFAULT_KEEP_RECENT } from '@/services/context-compaction';
+import { AgentEndpoint } from '@/api/types';
+
+// 预检用的系统提示 + 工具文本余量（后端 checkLength 看到的比 historyMsgs 多出这两块）
+const BUDGET_RESERVE_TOKENS = 3000;
+
+/** 后端路由 → 长度预算档位。@computeruse 走 16000 档，不能按 chat 的 96000 算 */
+function scenarioForEndpoint(ep?: string): ModelScenario {
+  switch (ep) {
+    case AgentEndpoint.desktopAutomation: return ModelScenario.desktopAutomation;
+    case AgentEndpoint.docAgent: return ModelScenario.docAgent;
+    case AgentEndpoint.webAgent: return ModelScenario.webAgent;
+    case AgentEndpoint.codeAgent: return ModelScenario.codeAgent;
+    case AgentEndpoint.projectAgent: return ModelScenario.projectAgent;
+    case AgentEndpoint.freeAgent: return ModelScenario.freeAgent;
+    default: return ModelScenario.chat;
+  }
+}
 
 // ── Types ──
 
@@ -419,18 +445,7 @@ async function handleAgentCall(ctx: AgentCallContext): Promise<boolean> {
   }
 
   // 构建消息历史
-  const agentMessages: LLMMessage[] = get().messages
-    .filter((m) => m.role !== 'system' && !m._agentInternal)
-    .map((m) => {
-      const msgContent: string | { type: string; [k: string]: unknown }[] =
-        typeof m.content === 'string' ? m.content
-        : Array.isArray(m.content) ? m.content as { type: string; [k: string]: unknown }[]
-        : '';
-      const base: LLMMessage = { role: m.role, content: msgContent };
-      if (m.role === 'assistant' && m.toolCalls) base.toolCalls = m.toolCalls;
-      if (m.role === 'tool' && m.toolCallId) base.toolCallId = m.toolCallId;
-      return base;
-    });
+  const agentMessages: LLMMessage[] = buildLLMHistory(get().messages, { includeInternal: false });
 
   // 提取上轮 agent 任务上下文
   const msgs = get().messages;
@@ -651,27 +666,58 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
 
   // ── 工具调用循环（每轮独立 assistant 消息） ──
   const MAX_TOOL_ROUNDS = 50;
+  // 单次运行内自动压缩的上限。第二次把 keepRecent 衰减下去，再不行就硬报错，避免无限重试。
+  const MAX_AUTO_COMPACTIONS = 2;
   const persistedMsgIds = new Set(existingMsgIds);
   let prevToolCalls: Array<{ name: string; args: string }> = [];
+  let autoCompactions = 0;
+
+  const includeInternal = !!agentName;
+  const providerCfg: ProviderConfig = {
+    id: provider.id as string,
+    name: provider.name as string,
+    type: provider.type as 'openai' | 'anthropic' | 'google',
+    baseUrl: provider.baseUrl as string,
+    model: provider.model as string,
+    encryptedApiKey: provider.encryptedApiKey as string,
+    isDefault: false,
+    supportsTools: (provider.supportsTools as boolean) ?? true,
+    thinkingMode: (provider.thinkingMode as boolean) ?? false,
+    createdAt: '',
+  };
+  const budget = MAX_TOKENS_PER_SCENARIO[scenarioForEndpoint(agentEndpoint)] ?? 32000;
+
+  /** 超预算前预压缩。返回是否发生了折叠。 */
+  const maybeCompact = async (keepRecent: number): Promise<boolean> => {
+    const current = get().messages;
+    const est = estimateTokensOf(buildLLMHistory(current, { includeInternal })) + BUDGET_RESERVE_TOKENS;
+    if (est <= budget) return false;
+    const res = await compactConversation({
+      conversationId,
+      messages: current,
+      keepRecent,
+      reason: 'auto',
+      provider: providerCfg,
+      apiKey,
+      model: providerCfg.model,
+    });
+    return res.compacted === true;
+  };
 
   for (let round = 0; round < MAX_TOOL_ROUNDS; round++) {
     if (abortController.signal.aborted) break;
 
-    // 构建 LLM 历史
-    const shouldFilterInternal = !agentName;
-    const historyMsgs = get().messages
-      .filter((m) => m.role !== 'system')
-      .filter((m) => shouldFilterInternal ? !m._agentInternal : true)
-      .map((m): LLMMessage => {
-        const msgContent: string | { type: string; [k: string]: unknown }[] =
-          typeof m.content === 'string' ? m.content
-          : Array.isArray(m.content) ? m.content as { type: string; [k: string]: unknown }[]
-          : '';
-        const base: LLMMessage = { role: m.role, content: msgContent };
-        if (m.role === 'assistant' && m.toolCalls) base.toolCalls = m.toolCalls;
-        if (m.role === 'tool' && m.toolCallId) base.toolCallId = m.toolCallId;
-        return base;
-      });
+    // 构建 LLM 历史（统一走 buildLLMHistory：补 toolCallName、透传 reasoning_content）
+    let historyMsgs = buildLLMHistory(get().messages, { includeInternal });
+
+    // 预压缩：超预算就在调用 LLM 之前折一次，省掉一趟注定失败的流
+    if (autoCompactions < MAX_AUTO_COMPACTIONS && await maybeCompact(
+      autoCompactions === 0 ? DEFAULT_KEEP_RECENT : 12,
+    )) {
+      autoCompactions++;
+      prevToolCalls = [];
+      historyMsgs = buildLLMHistory(get().messages, { includeInternal });
+    }
 
     // 每轮创建独立的 assistant 消息
     const roundAssistantId = crypto.randomUUID();
@@ -703,18 +749,7 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
 
     const stream = chatAgent.chat({
       messages: historyMsgs,
-      provider: {
-        id: provider.id as string,
-        name: provider.name as string,
-        type: provider.type as 'openai' | 'anthropic' | 'google',
-        baseUrl: provider.baseUrl as string,
-        model: provider.model as string,
-        encryptedApiKey: provider.encryptedApiKey as string,
-        isDefault: false,
-        supportsTools: (provider.supportsTools as boolean) ?? true,
-        thinkingMode: (provider.thinkingMode as boolean) ?? false,
-        createdAt: '',
-      },
+      provider: providerCfg,
       apiKey,
       tools: provider.supportsTools === false ? undefined : allTools,
       systemExtra: customAgentSystemExtra
@@ -723,10 +758,12 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
       endpoint: agentEndpoint,
     });
 
+    let streamError = '';
     for await (const chunk of stream) {
       if (abortController.signal.aborted) break;
       if (chunk.startsWith('__ERROR__:')) {
-        roundText = chunk.substring(10);
+        // 不要把错误文本塞进 roundText —— 那会让它被当成正常回复渲染并落库（见下方 !toolCallJson 分支）
+        streamError = chunk.substring(10);
         break;
       }
       if (chunk.startsWith('__REASONING__:')) {
@@ -748,6 +785,42 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
           m.id === roundAssistantId ? { ...m, content: roundText } : m,
         );
       });
+    }
+
+    // ── 流出错：长度超限 → 压缩后重试本轮；其他 → 显式报错 ──
+    if (streamError) {
+      const canRetry = isLengthLimitError(streamError) && autoCompactions < MAX_AUTO_COMPACTIONS;
+
+      if (canRetry) {
+        // 本轮的 assistant 消息还空着且没落库，先摘掉再折，避免留下垃圾行
+        set((s) => {
+          s.messages = (s.messages as ChatMessage[]).filter((m) => m.id !== roundAssistantId);
+        });
+        const res = await compactConversation({
+          conversationId,
+          messages: get().messages,
+          keepRecent: autoCompactions === 0 ? DEFAULT_KEEP_RECENT : 12,
+          reason: 'auto',
+          provider: providerCfg,
+          apiKey,
+          model: providerCfg.model,
+        });
+        if (res.compacted) {
+          autoCompactions++;
+          prevToolCalls = [];
+          continue; // 下一轮重建 historyMsgs，自动带上压缩后的历史
+        }
+      }
+
+      // 没能自救（或不是长度问题）→ 显式落错误状态。
+      // 以前这里是把错误文案当正常回复渲染并落库，用户看到一条莫名其妙的普通气泡。
+      const errText = roundText ? `${roundText}\n\n❌ ${streamError}` : `❌ ${streamError}`;
+      set((s) => {
+        s.messages = (s.messages as ChatMessage[]).map((m) =>
+          m.id === roundAssistantId ? { ...m, content: errText, status: 'error' as const } : m,
+        );
+      });
+      break;
     }
 
     // 无工具调用 → 纯文本回复，本轮结束

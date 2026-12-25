@@ -13,7 +13,7 @@ import { UIVisionAgent } from '@/agents/ui-vision-api';
 import { AgentEndpoint } from '@/api/types';
 import { apiStreamCompat } from '@/api/client';
 import { captureRegion } from '@/services/watcher/region-capture';
-import { compressImage } from '@/utils/image';
+import { compressImage, compressImageForLlm } from '@/utils/image';
 
 /** 工具名称 → 语义动作类型映射 */
 export function toolNameToAction(name: string): string {
@@ -303,10 +303,10 @@ async function analyzeWindowVision(
     imageData = ssResult.data['image_data'] as string;
   }
 
-  // 3. 压缩图片
+  // 3. 压缩图片（发给 LLM 视觉识别，走画质模式入口）
   let imageUrl: string;
   try {
-    const compressed = await compressImage(imageData);
+    const compressed = await compressImageForLlm(imageData);
     imageUrl = compressed.dataUrl;
   } catch (e) {
     imageUrl = imageData.startsWith('data:') ? imageData : `data:image/bmp;base64,${imageData}`;

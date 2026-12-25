@@ -1,686 +1,573 @@
 'use client';
 
-import { useState, useEffect, useCallback, useRef } from 'react';
-import { Layers, ChevronRight, MousePointerClick, Info, Play, Loader2, Pause, Square, Trash2 } from 'lucide-react';
-import type { UICacheRow, SemanticAnnotation } from '@/types/cache';
-import type { TriggerInfo } from '@/types/page-component';
-import { getCacheService } from '@/services/cache-service-singleton';
-import { desktopService } from '@/services/desktop-service';
-import { startLearning, autoLearn, stopLearning, pauseLearning, onLearningProgress, getLearningProgress } from '@/services/capability-learner';
-import { useModelConfigStore } from '@/stores/model-config-store';
+// 知识库管理页 — 人工检索验证 + 条目管理 + 索引管理
+// 检索主入口是 knowledge_search tool（chat/agent 自动调用），此页面为管理与人工浏览入口。
 
-interface AppGroup {
-  appName: string;
-  pages: UICacheRow[];
+import { useState, useEffect, useCallback } from 'react';
+import {
+  BookOpen, Search, RefreshCw, Trash2, Plus, FolderOpen, Loader2,
+  FileText, Briefcase, Lightbulb, StickyNote, File, Layers, Cpu, FilePlus2,
+} from 'lucide-react';
+import { getKnowledgeBase } from '@/services/knowledge-base';
+import type { KbItem, KbSearchResult, KbType } from '@/services/knowledge-base';
+import type { KbScanRootRow } from '@/db/types';
+
+interface ContentStats {
+  chunks: number;
+  stale: number;
+  modelId: string;
+  modelStatus: string;
+  indexedItems: number;
+  totalItems: number;
 }
 
+const TYPE_META: Record<string, { label: string; icon: React.ReactNode; color: string }> = {
+  fact: { label: '事实', icon: <Lightbulb size={14} />, color: 'bg-amber-100 text-amber-700 dark:bg-amber-900 dark:text-amber-300' },
+  work_record: { label: '工作记录', icon: <Briefcase size={14} />, color: 'bg-blue-100 text-blue-700 dark:bg-blue-900 dark:text-blue-300' },
+  decision: { label: '决策经验', icon: <Layers size={14} />, color: 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300' },
+  file: { label: '文件位置', icon: <File size={14} />, color: 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300' },
+  doc: { label: '文档要点', icon: <FileText size={14} />, color: 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900 dark:text-cyan-300' },
+  note: { label: '笔记', icon: <StickyNote size={14} />, color: 'bg-zinc-100 text-zinc-700 dark:bg-zinc-800 dark:text-zinc-300' },
+};
+
 export default function KnowledgePage() {
-  const [groups, setGroups] = useState<AppGroup[]>([]);
-  const [selectedApp, setSelectedApp] = useState<string | null>(null);
-  const [selectedPage, setSelectedPage] = useState<UICacheRow | null>(null);
-  const [selectedElement, setSelectedElement] = useState<SemanticAnnotation | null>(null);
-  const [loading, setLoading] = useState(true);
-  const [learning, setLearning] = useState(false);
-  const [learningPaused, setLearningPaused] = useState(false);
-  const [learningMsg, setLearningMsg] = useState('');
-  const [discoveredCount, setDiscoveredCount] = useState(0);
-  const [showLearnPicker, setShowLearnPicker] = useState(false);
-  const [windows, setWindows] = useState<Array<{ hwnd: number; title: string }>>([]);
+  const [tab, setTab] = useState<'search' | 'items' | 'index'>('search');
+  const [busy, setBusy] = useState(false);
 
-  const load = useCallback(async () => {
-    setLoading(true);
-    const cache = getCacheService();
-    const rows = await cache.getAllUICacheRows();
-    const byApp = new Map<string, UICacheRow[]>();
-    for (const row of rows) {
-      if (!byApp.has(row.app_name)) byApp.set(row.app_name, []);
-      byApp.get(row.app_name)!.push(row);
-    }
-    const g: AppGroup[] = [];
-    for (const [appName, pages] of byApp) {
-      g.push({ appName, pages });
-    }
-    g.sort((a, b) => b.pages.length - a.pages.length);
-    setGroups(g);
-    if (g.length > 0 && !selectedApp) setSelectedApp(g[0].appName);
-    setLoading(false);
+  // ── search ──
+  const [query, setQuery] = useState('');
+  const [searchType, setSearchType] = useState<KbType | 'all'>('all');
+  const [results, setResults] = useState<KbSearchResult[]>([]);
+  const [searched, setSearched] = useState(false);
+
+  // ── items ──
+  const [items, setItems] = useState<KbItem[]>([]);
+  const [itemTotal, setItemTotal] = useState(0);
+  const [itemType, setItemType] = useState<string>('all');
+  const [itemKeyword, setItemKeyword] = useState('');
+
+  // ── index ──
+  const [stats, setStats] = useState<{ total: number; byType: Record<string, number>; fts: boolean } | null>(null);
+  const [roots, setRoots] = useState<KbScanRootRow[]>([]);
+  const [newRoot, setNewRoot] = useState('');
+  const [scanMsg, setScanMsg] = useState('');
+  const [contentStats, setContentStats] = useState<ContentStats | null>(null);
+  const [contentMsg, setContentMsg] = useState('');
+  const [embeddingProgress, setEmbeddingProgress] = useState<string>('');
+
+  // ── remember ──
+  const [showRemember, setShowRemember] = useState(false);
+  const [rememberContent, setRememberContent] = useState('');
+  const [rememberType, setRememberType] = useState<KbType>('note');
+  const [rememberPath, setRememberPath] = useState('');
+
+  const loadItems = useCallback(async () => {
+    const kb = getKnowledgeBase();
+    const { items, total } = await kb.listItems({ type: itemType, keyword: itemKeyword || undefined, limit: 100 });
+    setItems(items);
+    setItemTotal(total);
+  }, [itemType, itemKeyword]);
+
+  const loadIndex = useCallback(async () => {
+    const kb = getKnowledgeBase();
+    setStats(await kb.stats());
+    setRoots(await kb.listRoots());
+    try { setContentStats(await kb.contentStats()); } catch { /* 向量库未初始化 */ }
   }, []);
 
-  useEffect(() => { load(); }, [load]);
-
-  // 订阅学习进度
   useEffect(() => {
-    const unsub = onLearningProgress((progress) => {
-      setLearning(progress.status === 'learning' || progress.status === 'paused');
-      setLearningPaused(progress.status === 'paused');
-      setDiscoveredCount(progress.totalDiscovered);
-      if (progress.status === 'idle' && learning) {
-        setLearningMsg('学习已结束');
-      }
-    });
-    // 检查初始状态
-    const initial = getLearningProgress();
-    if (initial.status === 'learning' || initial.status === 'paused') {
-      setLearning(true);
-      setLearningPaused(initial.status === 'paused');
-      setDiscoveredCount(initial.totalDiscovered);
-    }
-    return unsub;
-  }, []);
+    if (tab === 'items') void loadItems();
+    if (tab === 'index') void loadIndex();
+  }, [tab, loadItems, loadIndex]);
 
-  const currentGroup = groups.find(g => g.appName === selectedApp);
-
-  // 构建树形结构：parent → children
-  const pageTree = currentGroup ? buildPageTree(currentGroup.pages) : [];
-
-  // 获取当前页面的注解，过滤掉属于子组件的
-  const currentPageAnnotations = selectedPage
-    ? getOwnAnnotations(selectedPage, currentGroup?.pages ?? [])
-    : [];
-
-  // 获取当前页面的子组件列表
-  const childPages = selectedPage
-    ? (currentGroup?.pages ?? []).filter(p => p.parent_fingerprint === selectedPage.fingerprint)
-    : [];
-
-  const handleStartLearn = async () => {
+  const doSearch = async () => {
+    if (!query.trim()) return;
+    setBusy(true);
     try {
-      const wins = await desktopService.listWindows();
-      setWindows(wins.map(w => ({ hwnd: w.hwnd, title: w.title })));
-      setShowLearnPicker(true);
-    } catch {
-      setLearningMsg('无法获取窗口列表');
+      const kb = getKnowledgeBase();
+      const { results } = await kb.search({ query: query.trim(), type: searchType, limit: 20 });
+      setResults(results);
+      setSearched(true);
+    } finally {
+      setBusy(false);
     }
   };
 
-  const handleLearnWindow = async (hwnd: number, title: string) => {
-    setShowLearnPicker(false);
-    setLearning(true);
-    setLearningMsg(`正在激活窗口 "${title}"...`);
+  const doRefresh = async (root?: string) => {
+    setBusy(true);
+    setScanMsg('扫描中…');
     try {
-      // 先激活目标窗口到前台
-      await desktopService.focusWindow(hwnd);
-      await new Promise(r => setTimeout(r, 500));
+      const kb = getKnowledgeBase();
+      const res = await kb.refresh({ scope: 'files', root });
+      setScanMsg(res.ok
+        ? `完成：${res.total} 条入库，${res.missing} 条标记失效，${res.archived} 条归档`
+        : `失败：${res.error ?? '未知错误'}`);
+      await loadIndex();
+    } finally {
+      setBusy(false);
+    }
+  };
 
-      setLearningMsg(`正在学习 "${title}"...`);
-      await startLearning(hwnd, title);
-
-      const modelStore = useModelConfigStore.getState();
-      const config = modelStore.defaultConfig();
-      if (config) {
-        const apiKey = await modelStore.getApiKey(config.id, '');
-        setLearningMsg('LLM 正在自动探索页面...（可随时停止）');
-        const result = await autoLearn(hwnd, config, apiKey);
-        const parts = [`探索了 ${result.explored} 个元素`];
-        if (result.childComponentsFound > 0) parts.push(`${result.childComponentsFound} 个子组件`);
-        if (result.visionElementsFound > 0) parts.push(`${result.visionElementsFound} 个视觉元素`);
-        setLearningMsg(`完成：${parts.join('，')}`);
-      } else {
-        setLearningMsg('未配置模型，仅记录当前页面');
+  const doReindexContent = async (full: boolean) => {
+    setBusy(true);
+    setContentMsg('内容索引中…（首次需下载嵌入模型，请耐心等待）');
+    setEmbeddingProgress('');
+    try {
+      const kb = getKnowledgeBase();
+      const opts = {
+        onEmbeddingProgress: (p: { message?: string; progress: number | null }) =>
+          setEmbeddingProgress(p.message ?? (p.progress != null ? `模型准备中 ${Math.round(p.progress * 100)}%` : '')),
+      };
+      const res = full ? await kb.reindexContent(opts) : await kb.indexContentBatch({ ...opts, limit: 500 });
+      setContentMsg(`完成：${res.indexed} 条已索引（${res.chunks} 分块），${res.skipped} 条跳过，${res.failed} 条失败`);
+      if (res.errors.length > 0) {
+        setContentMsg(m => `${m}\n失败明细：${res.errors.slice(0, 3).map(e => `${e.title}(${e.reason})`).join('; ')}`);
       }
-      await stopLearning();
-      await load(); // 刷新列表
+      await loadIndex();
     } catch (e) {
-      setLearningMsg(`学习失败: ${e}`);
+      setContentMsg(`失败：${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+      setEmbeddingProgress('');
     }
   };
 
-  const handleStopLearning = async () => {
-    setLearningMsg('正在停止...');
-    await stopLearning();
-    setLearningMsg(`已停止，已保存 ${discoveredCount} 个能力`);
-    await load();
-  };
+  /** 单文件/多文件加入知识库并建内容索引（用户手动入口） */
+  const doAddFiles = async () => {
+    // Tauri：系统文件选择器（可多选）；Web 降级：手输路径
+    let paths: string[] = [];
+    try {
+      const { open } = await import('@tauri-apps/plugin-dialog');
+      const picked = await open({
+        multiple: true,
+        title: '选择要加入知识库的文件',
+        filters: [
+          { name: '可索引文件', extensions: ['txt', 'md', 'json', 'csv', 'log', 'yaml', 'yml', 'ts', 'js', 'py', 'docx', 'xlsx', 'pptx'] },
+          { name: '全部文件', extensions: ['*'] },
+        ],
+      });
+      if (!picked) return;
+      paths = Array.isArray(picked) ? picked : [picked];
+    } catch {
+      const input = window.prompt('输入要加入知识库的文件绝对路径（多个用 | 分隔）：');
+      if (!input) return;
+      paths = input.split('|').map(s => s.trim()).filter(Boolean);
+    }
+    if (paths.length === 0) return;
 
-  const handlePauseLearning = () => {
-    if (learningPaused) {
-      // resume — 重新激活窗口
-      const session = getLearningProgress().session;
-      if (session?.hwnd) {
-        desktopService.focusWindow(session.hwnd).catch(() => {});
+    setBusy(true);
+    setContentMsg(`处理中 0/${paths.length}…`);
+    setEmbeddingProgress('');
+    try {
+      const kb = getKnowledgeBase();
+      let ok = 0, chunks = 0;
+      const failures: string[] = [];
+      for (let i = 0; i < paths.length; i++) {
+        setContentMsg(`处理中 ${i + 1}/${paths.length}：${paths[i].split(/[\\/]/).pop()}…`);
+        try {
+          const r = await kb.addFileToIndex(paths[i], p =>
+            setEmbeddingProgress(p.message ?? (p.progress != null ? `模型准备中 ${Math.round(p.progress * 100)}%` : '')),
+          );
+          if (r.status === 'indexed') { ok++; chunks += r.chunks; }
+          else failures.push(`${paths[i].split(/[\\/]/).pop()}(${r.reason ?? r.status})`);
+        } catch (e) {
+          failures.push(`${paths[i].split(/[\\/]/).pop()}(${e instanceof Error ? e.message : String(e)})`);
+        }
       }
-      setLearningMsg('继续学习...');
-    } else {
-      setLearningMsg('已暂停');
+      setContentMsg(`完成：${ok}/${paths.length} 个文件已索引（${chunks} 分块）${failures.length ? `；失败：${failures.slice(0, 3).join('; ')}` : ''}`);
+      await loadIndex();
+    } finally {
+      setBusy(false);
+      setEmbeddingProgress('');
     }
-    pauseLearning(); // 内部会根据当前状态切换 pause/resume
   };
 
-  const handleDeletePage = async (fingerprint: string) => {
-    const cache = getCacheService();
-    await cache.deleteUICache(fingerprint);
-    if (selectedPage?.fingerprint === fingerprint) {
-      setSelectedPage(null);
-      setSelectedElement(null);
+  const doRemember = async () => {
+    if (!rememberContent.trim()) return;
+    setBusy(true);
+    try {
+      const kb = getKnowledgeBase();
+      await kb.remember({
+        content: rememberContent.trim(),
+        type: rememberType,
+        path: rememberPath.trim() || undefined,
+      });
+      setRememberContent('');
+      setRememberPath('');
+      setShowRemember(false);
+      if (tab === 'items') await loadItems();
+    } finally {
+      setBusy(false);
     }
-    await load();
   };
 
-  const handleDeleteApp = async (appName: string) => {
-    if (!confirm(`确定删除「${appName}」的所有页面数据？`)) return;
-    const cache = getCacheService();
-    const group = groups.find(g => g.appName === appName);
-    if (group) {
-      for (const page of group.pages) {
-        await cache.deleteUICache(page.fingerprint);
-      }
-    }
-    if (selectedApp === appName) {
-      setSelectedApp(null);
-      setSelectedPage(null);
-      setSelectedElement(null);
-    }
-    await load();
-  };
-
-  const handleClearAll = async () => {
-    if (!confirm('确定清空所有学习数据？此操作不可撤销。')) return;
-    const cache = getCacheService();
-    await cache.clearAllCache();
-    setSelectedApp(null);
-    setSelectedPage(null);
-    setSelectedElement(null);
-    await load();
-  };
-
-  if (loading) {
+  const typeChip = (type: string) => {
+    const meta = TYPE_META[type] ?? TYPE_META.note;
     return (
-      <div className="flex items-center justify-center h-full text-zinc-400">
-        <div className="animate-pulse">加载中...</div>
-      </div>
+      <span className={`inline-flex items-center gap-1 px-1.5 py-0.5 rounded text-[10px] ${meta.color}`}>
+        {meta.icon}{meta.label}
+      </span>
     );
-  }
+  };
 
   return (
-    <div className="flex h-full relative">
-      {/* 学习窗口选择弹窗 */}
-      {showLearnPicker && (
-        <div className="fixed inset-0 z-50 bg-black/50 flex items-center justify-center" onClick={() => setShowLearnPicker(false)}>
-          <div className="bg-white dark:bg-zinc-900 rounded-lg shadow-xl w-[400px] max-h-[500px] flex flex-col" onClick={e => e.stopPropagation()}>
-            <div className="px-4 py-3 border-b border-zinc-200 dark:border-zinc-800 font-medium">选择要学习的窗口</div>
-            <div className="flex-1 overflow-y-auto p-2">
-              {windows.length === 0 ? (
-                <div className="p-4 text-center text-zinc-400">没有找到窗口</div>
-              ) : windows.map(w => (
-                <button
-                  key={w.hwnd}
-                  onClick={() => handleLearnWindow(w.hwnd, w.title)}
-                  className="w-full text-left px-3 py-2 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-sm"
-                >
-                  {w.title || `窗口 ${w.hwnd}`}
-                </button>
+    <div className="h-full flex flex-col">
+      {/* Header */}
+      <div className="flex items-center gap-3 px-6 py-4 border-b border-zinc-200 dark:border-zinc-800">
+        <BookOpen size={24} className="text-blue-600 dark:text-blue-400" />
+        <div className="flex-1">
+          <h1 className="text-lg font-bold text-zinc-900 dark:text-zinc-100">知识库</h1>
+          <p className="text-xs text-zinc-500">历史知识统一检索：文件位置、工作记录、决策经验、事实笔记</p>
+        </div>
+        <button
+          onClick={doAddFiles}
+          disabled={busy}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+          title="选择文件加入知识库并建立内容语义索引"
+        >
+          <FilePlus2 size={14} />加文件
+        </button>
+        <button
+          onClick={() => setShowRemember(!showRemember)}
+          className="flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-[13px] bg-blue-600 text-white hover:bg-blue-700"
+        >
+          <Plus size={14} />记一条
+        </button>
+      </div>
+
+      {/* Remember form */}
+      {showRemember && (
+        <div className="px-6 py-3 border-b border-zinc-200 dark:border-zinc-800 bg-zinc-50 dark:bg-zinc-900 space-y-2">
+          <textarea
+            value={rememberContent}
+            onChange={e => setRememberContent(e.target.value)}
+            placeholder="要记住的知识内容…"
+            rows={2}
+            className="w-full px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-[13px] resize-none"
+          />
+          <div className="flex items-center gap-2">
+            <select
+              value={rememberType}
+              onChange={e => setRememberType(e.target.value as KbType)}
+              className="px-2 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-[12px]"
+            >
+              {Object.entries(TYPE_META).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+            </select>
+            <input
+              value={rememberPath}
+              onChange={e => setRememberPath(e.target.value)}
+              placeholder="关联路径（可选）"
+              className="flex-1 px-3 py-1.5 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-[12px]"
+            />
+            <button
+              onClick={doRemember}
+              disabled={busy || !rememberContent.trim()}
+              className="px-4 py-1.5 rounded-lg text-[12px] bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+            >
+              保存
+            </button>
+          </div>
+        </div>
+      )}
+
+      {/* Tabs */}
+      <div className="flex items-center gap-1 px-6 pt-3">
+        {([['search', '检索'], ['items', `条目 (${itemTotal || stats?.total || 0})`], ['index', '索引管理']] as const).map(([k, label]) => (
+          <button
+            key={k}
+            onClick={() => setTab(k as typeof tab)}
+            className={`px-4 py-1.5 rounded-t-lg text-[13px] font-medium ${
+              tab === k
+                ? 'bg-blue-50 dark:bg-blue-950 text-blue-700 dark:text-blue-300'
+                : 'text-zinc-500 hover:bg-zinc-100 dark:hover:bg-zinc-800'
+            }`}
+          >
+            {label}
+          </button>
+        ))}
+      </div>
+
+      <div className="flex-1 overflow-y-auto px-6 py-4">
+        {/* ── 检索 ── */}
+        {tab === 'search' && (
+          <div className="space-y-4">
+            <div className="flex items-center gap-2">
+              <div className="flex-1 flex items-center gap-2 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950">
+                <Search size={16} className="text-zinc-400" />
+                <input
+                  value={query}
+                  onChange={e => setQuery(e.target.value)}
+                  onKeyDown={e => e.key === 'Enter' && doSearch()}
+                  placeholder="例如：季度报表 excel 放哪了 / 调度器重构 / 报表项目"
+                  className="flex-1 bg-transparent text-[13px] outline-none"
+                />
+              </div>
+              <select
+                value={searchType}
+                onChange={e => setSearchType(e.target.value as KbType | 'all')}
+                className="px-2 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-[12px]"
+              >
+                <option value="all">全部类型</option>
+                {Object.entries(TYPE_META).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              </select>
+              <button
+                onClick={doSearch}
+                disabled={busy || !query.trim()}
+                className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+              >
+                {busy ? <Loader2 size={14} className="animate-spin" /> : <Search size={14} />}检索
+              </button>
+            </div>
+
+            {searched && results.length === 0 && (
+              <p className="text-[13px] text-zinc-500 py-8 text-center">没有找到相关知识。试试换个说法，或到「索引管理」刷新索引。</p>
+            )}
+            <div className="space-y-2">
+              {results.map(r => (
+                <div key={r.id} className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
+                  <div className="flex items-center gap-2">
+                    {typeChip(r.type)}
+                    <span className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">{r.title}</span>
+                    {r.happenedAt && <span className="text-[10px] text-zinc-400">{r.happenedAt.slice(0, 10)}</span>}
+                    {r.matchType && (
+                      <span className={`px-1.5 py-0.5 rounded text-[10px] ${
+                        r.matchType === 'both'
+                          ? 'bg-purple-100 text-purple-700 dark:bg-purple-900 dark:text-purple-300'
+                          : r.matchType === 'vector'
+                            ? 'bg-cyan-100 text-cyan-700 dark:bg-cyan-900 dark:text-cyan-300'
+                            : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800'
+                      }`}>
+                        {r.matchType === 'both' ? '双路命中' : r.matchType === 'vector' ? '语义' : '关键词'}
+                      </span>
+                    )}
+                    <span className="text-[10px] text-zinc-400 ml-auto">score {r.score}</span>
+                  </div>
+                  <p className="mt-1 text-[12px] text-zinc-600 dark:text-zinc-400 break-all">{r.summary}</p>
+                  {r.snippet && r.snippet !== r.summary && (
+                    <p className="mt-1 text-[12px] text-zinc-700 dark:text-zinc-300 break-all border-l-2 border-purple-300 dark:border-purple-700 pl-2">
+                      {r.snippet}
+                    </p>
+                  )}
+                  {r.path && (
+                    <p className="mt-1 text-[11px] text-zinc-400 flex items-center gap-1">
+                      <FolderOpen size={11} />{r.path}
+                    </p>
+                  )}
+                </div>
               ))}
             </div>
           </div>
-        </div>
-      )}
+        )}
 
-      {/* 左侧面板 */}
-      <div className="w-[280px] border-r border-zinc-200 dark:border-zinc-800 flex flex-col shrink-0 overflow-hidden">
-        {/* 学习控制区 */}
-        <div className="p-3 border-b border-zinc-200 dark:border-zinc-800">
-          {!learning ? (
-            <button
-              onClick={handleStartLearn}
-              className="w-full flex items-center justify-center gap-2 px-3 py-2 rounded-lg bg-blue-600 text-white hover:bg-blue-700 text-sm font-medium"
-            >
-              <Play size={16} />
-              自动学习
-            </button>
-          ) : (
-            <div className="flex gap-2">
-              <button
-                onClick={handlePauseLearning}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-yellow-500 text-white hover:bg-yellow-600 text-sm font-medium"
-              >
-                {learningPaused ? <Play size={14} /> : <Pause size={14} />}
-                {learningPaused ? '继续' : '暂停'}
-              </button>
-              <button
-                onClick={handleStopLearning}
-                className="flex-1 flex items-center justify-center gap-1.5 px-3 py-2 rounded-lg bg-red-500 text-white hover:bg-red-600 text-sm font-medium"
-              >
-                <Square size={14} />
-                停止
-              </button>
-            </div>
-          )}
-          {learningMsg && (
-            <p className="text-xs text-zinc-500 mt-2 text-center">{learningMsg}</p>
-          )}
-          {learning && discoveredCount > 0 && (
-            <p className="text-xs text-blue-500 mt-1 text-center">已发现 {discoveredCount} 个能力（增量保存）</p>
-          )}
-        </div>
-
-        {/* 应用列表 */}
-        <div className="p-3 border-b border-zinc-200 dark:border-zinc-800">
-          <div className="flex items-center justify-between mb-2">
-            <h2 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider">应用 ({groups.length})</h2>
-            {groups.length > 0 && (
-              <button onClick={handleClearAll} className="text-xs text-red-400 hover:text-red-600" title="清空所有学习数据">清空</button>
-            )}
-          </div>
-          <div className="space-y-1 max-h-[200px] overflow-y-auto">
-            {groups.map(g => (
-              <div
-                key={g.appName}
-                className={`group flex items-center rounded transition-colors ${
-                  selectedApp === g.appName
-                    ? 'bg-blue-100 dark:bg-blue-900/30'
-                    : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'
-                }`}
-              >
-                <button
-                  onClick={() => { setSelectedApp(g.appName); setSelectedPage(null); setSelectedElement(null); }}
-                  className="flex-1 text-left px-2 py-1.5 text-sm truncate"
-                >
-                  <span className={selectedApp === g.appName ? 'text-blue-700 dark:text-blue-300' : 'text-zinc-700 dark:text-zinc-300'}>
-                    {g.appName}
-                  </span>
-                  <span className="text-xs text-zinc-400 ml-1">{g.pages.length} 页</span>
-                </button>
-                <button
-                  onClick={(e) => { e.stopPropagation(); handleDeleteApp(g.appName); }}
-                  className="p-1 text-zinc-300 dark:text-zinc-600 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all shrink-0"
-                  title={`删除 ${g.appName} 的所有数据`}
-                >
-                  <Trash2 size={12} />
-                </button>
-              </div>
-            ))}
-          </div>
-        </div>
-
-        {/* 页面列表 */}
-        <div className="flex-1 overflow-y-auto p-3">
-          <h2 className="text-xs font-semibold text-zinc-500 uppercase tracking-wider mb-2">页面</h2>
-          <div className="space-y-0.5">
-            {pageTree.map(node => (
-              <PageTreeItem
-                key={node.page.fingerprint}
-                node={node}
-                selectedFp={selectedPage?.fingerprint ?? null}
-                onSelect={(page) => {
-                  console.log('[Knowledge] 选择页面:', page.fingerprint, 'screenshot_path:', page.screenshot_path);
-                  setSelectedPage(page);
-                  setSelectedElement(null);
-                }}
-                onDelete={handleDeletePage}
-                depth={0}
+        {/* ── 条目 ── */}
+        {tab === 'items' && (
+          <div className="space-y-3">
+            <div className="flex items-center gap-2">
+              <input
+                value={itemKeyword}
+                onChange={e => setItemKeyword(e.target.value)}
+                placeholder="按关键词过滤…"
+                className="flex-1 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-[13px]"
               />
-            ))}
-          </div>
-        </div>
-      </div>
-
-      {/* 右侧主区域 */}
-      <div className="flex-1 flex flex-col overflow-hidden">
-        {selectedPage ? (
-          <>
-            {/* 截图画布 */}
-            <div className="flex-1 p-4 flex flex-col min-h-0">
-              <div className="mb-3 flex items-center justify-between shrink-0">
-                <h3 className="font-medium text-zinc-900 dark:text-zinc-100">{inferPageName(selectedPage)}</h3>
-                <span className="text-xs text-zinc-400">{getAnnotations(selectedPage).length} 元素</span>
-              </div>
-              <ScreenshotCanvas
-                screenshotPath={selectedPage.screenshot_path ?? null}
-                annotations={currentPageAnnotations}
-                childPages={childPages}
-                selectedElement={selectedElement}
-                onSelect={setSelectedElement}
-                onNavigateChild={setSelectedPage}
-              />
+              <select
+                value={itemType}
+                onChange={e => setItemType(e.target.value)}
+                className="px-2 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-[12px]"
+              >
+                <option value="all">全部类型</option>
+                {Object.entries(TYPE_META).map(([k, v]) => <option key={k} value={k}>{v.label}</option>)}
+              </select>
             </div>
-
-            {/* 元素详情抽屉 */}
-            {selectedElement && (
-              <div className="border-t border-zinc-200 dark:border-zinc-800 p-4 max-h-[240px] overflow-y-auto bg-zinc-50 dark:bg-zinc-900">
-                <div className="flex items-start justify-between mb-2">
-                  <h4 className="font-medium text-zinc-900 dark:text-zinc-100">{selectedElement.label}</h4>
-                  <button onClick={() => setSelectedElement(null)} className="text-zinc-400 hover:text-zinc-600 text-sm">关闭</button>
+            <p className="text-[11px] text-zinc-400">共 {itemTotal} 条</p>
+            {items.map(item => (
+              <div key={item.id} className="p-3 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
+                <div className="flex items-center gap-2">
+                  {typeChip(item.type)}
+                  <span className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">{item.title}</span>
+                  <span className="text-[10px] text-zinc-400">{item.source}</span>
+                  <span className="text-[10px] text-zinc-400">热度 {item.useCount}</span>
+                  {item.status === 'missing' && (
+                    <span className="px-1.5 py-0.5 rounded text-[10px] bg-red-100 text-red-600 dark:bg-red-900 dark:text-red-300">可能已移动</span>
+                  )}
+                  <button
+                    onClick={async () => { await getKnowledgeBase().deleteItem(item.id); await loadItems(); }}
+                    className="ml-auto p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400"
+                    title="删除"
+                  >
+                    <Trash2 size={13} />
+                  </button>
                 </div>
-                <p className="text-sm text-zinc-600 dark:text-zinc-400 mb-2">{selectedElement.description}</p>
-                <div className="flex flex-wrap gap-1 mb-2">
-                  {selectedElement.keywords?.map(kw => (
-                    <span key={kw} className="text-xs px-1.5 py-0.5 rounded bg-zinc-200 dark:bg-zinc-700 text-zinc-600 dark:text-zinc-300">{kw}</span>
-                  ))}
-                </div>
-                {selectedElement.capability && (
-                  <div className="text-xs text-zinc-500 space-y-0.5">
-                    <div>交互类型: {selectedElement.capability.interactionType}</div>
-                    {selectedElement.capability.inputFormat && <div>输入格式: {selectedElement.capability.inputFormat}</div>}
-                    {selectedElement.capability.notes && <div>说明: {selectedElement.capability.notes}</div>}
-                  </div>
+                {item.content && (
+                  <p className="mt-1 text-[12px] text-zinc-600 dark:text-zinc-400">{item.content.slice(0, 200)}</p>
                 )}
-                <div className="text-xs text-zinc-400 mt-2">
-                  位置: ({(selectedElement.relativeX * 100).toFixed(1)}%, {(selectedElement.relativeY * 100).toFixed(1)}%)
-                  {selectedElement.relativeWidth != null && ` · 大小: ${(selectedElement.relativeWidth * 100).toFixed(1)}% × ${((selectedElement.relativeHeight ?? 0) * 100).toFixed(1)}%`}
+                {item.path && (
+                  <p className="mt-1 text-[11px] text-zinc-400 flex items-center gap-1"><FolderOpen size={11} />{item.path}</p>
+                )}
+              </div>
+            ))}
+            {items.length === 0 && <p className="text-[13px] text-zinc-500 py-8 text-center">暂无条目</p>}
+          </div>
+        )}
+
+        {/* ── 索引管理 ── */}
+        {tab === 'index' && (
+          <div className="space-y-6">
+            {/* 统计 */}
+            <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100">
+                    共 {stats?.total ?? 0} 条知识
+                    <span className="ml-2 text-[10px] text-zinc-400">
+                      FTS5 {stats?.fts ? '已启用' : '不可用（LIKE 兜底）'}
+                    </span>
+                  </p>
+                  <div className="flex flex-wrap gap-1.5 mt-2">
+                    {Object.entries(stats?.byType ?? {}).map(([t, n]) => (
+                      <span key={t} className="text-[10px] text-zinc-500">{TYPE_META[t]?.label ?? t} {n}</span>
+                    ))}
+                  </div>
+                </div>
+                <button
+                  onClick={() => doRefresh()}
+                  disabled={busy}
+                  className="flex items-center gap-1.5 px-4 py-2 rounded-lg text-[13px] bg-blue-600 text-white hover:bg-blue-700 disabled:opacity-50"
+                >
+                  {busy ? <Loader2 size={14} className="animate-spin" /> : <RefreshCw size={14} />}全量刷新
+                </button>
+              </div>
+              {scanMsg && <p className="mt-2 text-[11px] text-zinc-500">{scanMsg}</p>}
+            </div>
+
+            {/* 内容索引（向量库） */}
+            <div className="p-4 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
+              <div className="flex items-center justify-between">
+                <div>
+                  <p className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100 flex items-center gap-1.5">
+                    <Cpu size={14} className="text-purple-500" />内容语义索引
+                    <span className={`px-1.5 py-0.5 rounded text-[10px] ${
+                      contentStats?.modelStatus === 'ready'
+                        ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300'
+                        : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800'
+                    }`}>
+                      {contentStats?.modelStatus === 'ready' ? '模型就绪' : contentStats?.modelStatus === 'loading' ? '模型加载中' : '模型未加载'}
+                    </span>
+                  </p>
+                  <p className="mt-1 text-[11px] text-zinc-500">
+                    {contentStats
+                      ? `已索引 ${contentStats.indexedItems}/${contentStats.totalItems} 条 · ${contentStats.chunks} 分块${contentStats.stale > 0 ? ` · ${contentStats.stale} 分块待重建` : ''}`
+                      : '文件内容分块嵌入后可语义检索（"上次做报表的方案"这类模糊查询）'}
+                  </p>
+                  <p className="mt-0.5 text-[10px] text-zinc-400 break-all">模型：{contentStats?.modelId ?? '—'}</p>
+                </div>
+                <div className="flex items-center gap-2">
+                  <button
+                    onClick={doAddFiles}
+                    disabled={busy}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-[12px] border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+                    title="选择单个/多个文件，立即抽取内容建立语义索引"
+                  >
+                    <FilePlus2 size={13} />加文件
+                  </button>
+                  <button
+                    onClick={() => doReindexContent(false)}
+                    disabled={busy}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-[12px] bg-purple-600 text-white hover:bg-purple-700 disabled:opacity-50"
+                  >
+                    {busy ? <Loader2 size={13} className="animate-spin" /> : <RefreshCw size={13} />}增量索引
+                  </button>
+                  <button
+                    onClick={() => {
+                      if (!confirm('全量重建内容索引？将重新嵌入所有条目（首次需下载模型）。')) return;
+                      void doReindexContent(true);
+                    }}
+                    disabled={busy}
+                    className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-[12px] border border-zinc-200 dark:border-zinc-700 hover:bg-zinc-100 dark:hover:bg-zinc-800 disabled:opacity-50"
+                  >
+                    <RefreshCw size={13} />全量重建
+                  </button>
                 </div>
               </div>
-            )}
-          </>
-        ) : (
-          <div className="flex-1 flex flex-col items-center justify-center text-zinc-400 gap-2">
-            <Info size={32} />
-            <p>选择一个页面查看 wireframe</p>
-          </div>
-        )}
-      </div>
-    </div>
-  );
-}
-
-// ── Screenshot Canvas ──
-
-function ScreenshotCanvas({
-  screenshotPath,
-  annotations,
-  childPages,
-  selectedElement,
-  onSelect,
-  onNavigateChild,
-}: {
-  screenshotPath: string | null;
-  annotations: SemanticAnnotation[];
-  childPages: UICacheRow[];
-  selectedElement: SemanticAnnotation | null;
-  onSelect: (el: SemanticAnnotation | null) => void;
-  onNavigateChild: (page: UICacheRow) => void;
-}) {
-  const [imgSrc, setImgSrc] = useState<string | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
-  const [containerSize, setContainerSize] = useState({ w: 960, h: 600 });
-  const [imgNaturalSize, setImgNaturalSize] = useState({ w: 0, h: 0 });
-
-  // 计算 object-contain 后图片的实际显示区域
-  const getImageDisplayRect = useCallback(() => {
-    const { w: canvasW, h: canvasH } = containerSize;
-    const { w: imgW, h: imgH } = imgNaturalSize;
-
-    if (imgW === 0 || imgH === 0) {
-      // 图片尺寸未知时，假设填满容器
-      return { x: 0, y: 0, w: canvasW, h: canvasH };
-    }
-
-    const imgRatio = imgW / imgH;
-    const containerRatio = canvasW / canvasH;
-
-    let displayW, displayH, offsetX, offsetY;
-
-    if (imgRatio > containerRatio) {
-      // 图片更宽，以宽度为准，上下留白
-      displayW = canvasW;
-      displayH = canvasW / imgRatio;
-      offsetX = 0;
-      offsetY = (canvasH - displayH) / 2;
-    } else {
-      // 图片更高，以高度为准，左右留白
-      displayH = canvasH;
-      displayW = canvasH * imgRatio;
-      offsetX = (canvasW - displayW) / 2;
-      offsetY = 0;
-    }
-
-    return { x: offsetX, y: offsetY, w: displayW, h: displayH };
-  }, [containerSize, imgNaturalSize]);
-
-  // 加载截图
-  useEffect(() => {
-    console.log('[Knowledge] screenshotPath 变化:', screenshotPath);
-    if (!screenshotPath) {
-      console.log('[Knowledge] screenshotPath 为空，不加载图片');
-      setImgSrc(null);
-      return;
-    }
-    let cancelled = false;
-    (async () => {
-      try {
-        // 使用 invoke 调用 Rust 命令读取文件为 data URL
-        const { invoke } = await import('@tauri-apps/api/core');
-        const dataUrl = await invoke<string>('read_file_as_data_url', { path: screenshotPath });
-        if (!cancelled) setImgSrc(dataUrl);
-      } catch {
-        if (!cancelled) setImgSrc(null);
-      }
-    })();
-    return () => { cancelled = true; };
-  }, [screenshotPath]);
-
-  // 监听容器尺寸
-  useEffect(() => {
-    const el = containerRef.current;
-    if (!el) return;
-    const ro = new ResizeObserver(entries => {
-      const { width, height } = entries[0].contentRect;
-      if (width > 0 && height > 0) setContainerSize({ w: width, h: height });
-    });
-    ro.observe(el);
-    return () => ro.disconnect();
-  }, []);
-
-  const { w: canvasW, h: canvasH } = containerSize;
-  const hasScreenshot = !!imgSrc;
-  const imgRect = getImageDisplayRect();
-
-  // 点击画布空白处取消选中
-  const handleBgClick = () => onSelect(null);
-
-  return (
-    <div
-      ref={containerRef}
-      className="relative flex-1 min-h-0 border border-zinc-300 dark:border-zinc-700 rounded overflow-hidden bg-zinc-100 dark:bg-zinc-800"
-    >
-      {/* 截图背景 */}
-      {hasScreenshot && (
-        <img
-          src={imgSrc!}
-          alt="screenshot"
-          className="absolute inset-0 w-full h-full object-contain pointer-events-none select-none"
-          draggable={false}
-          onLoad={(e) => {
-            const img = e.currentTarget;
-            setImgNaturalSize({ w: img.naturalWidth, h: img.naturalHeight });
-          }}
-          onError={() => { /* ignore */ }}
-        />
-      )}
-
-      {/* 无截图时的占位 */}
-      {!hasScreenshot && (
-        <div className="absolute inset-0 flex items-center justify-center text-zinc-400 text-sm">
-          无截图数据
-        </div>
-      )}
-
-      {/* 选中元素的红框高亮 */}
-      {selectedElement && (
-        <div
-          className="absolute border-2 border-red-500 bg-red-500/15 rounded-sm pointer-events-none z-10 transition-all duration-150"
-          style={{
-            left: selectedElement.relativeX * imgRect.w + imgRect.x,
-            top: selectedElement.relativeY * imgRect.h + imgRect.y,
-            width: Math.max((selectedElement.relativeWidth ?? 0.05) * imgRect.w, 8),
-            height: Math.max((selectedElement.relativeHeight ?? 0.03) * imgRect.h, 8),
-          }}
-        >
-          <span className="absolute -top-5 left-0 text-[10px] text-red-600 dark:text-red-400 bg-white/90 dark:bg-zinc-900/90 px-1 rounded whitespace-nowrap">
-            {selectedElement.label}
-          </span>
-        </div>
-      )}
-
-      {/* 元素列表浮层（半透明圆点标记） */}
-      {annotations.map((ann, i) => {
-        const x = ann.relativeX * imgRect.w + imgRect.x;
-        const y = ann.relativeY * imgRect.h + imgRect.y;
-        const isSelected = selectedElement === ann;
-        return (
-          <div
-            key={i}
-            onClick={(e) => { e.stopPropagation(); onSelect(ann); }}
-            className={`absolute cursor-pointer rounded-full transition-all ${
-              isSelected
-                ? 'w-3 h-3 bg-red-500 ring-2 ring-red-300 z-20'
-                : 'w-2 h-2 bg-blue-400/60 hover:bg-blue-500 hover:w-2.5 hover:h-2.5'
-            }`}
-            style={{ left: x - 4, top: y - 4 }}
-            title={ann.label}
-          />
-        );
-      })}
-
-      {/* 子组件入口标记（绿色菱形） */}
-      {childPages.map(child => {
-        const trigger = parseTrigger(child.trigger_json);
-        const ref = trigger?.elementRef;
-        // 尝试从 trigger 的 elementRef 在 annotations 中找到对应位置
-        const matchAnn = ref ? annotations.find(a =>
-          (ref.automationId && a.automationId === ref.automationId) ||
-          (ref.name && a.name === ref.name)
-        ) : null;
-        // 没有匹配时，用子组件自身第一个 annotation 的位置，或默认居中
-        const childAnns = getAnnotations(child);
-        const pos = matchAnn
-          ? { x: matchAnn.relativeX, y: matchAnn.relativeY }
-          : childAnns[0]
-            ? { x: childAnns[0].relativeX, y: childAnns[0].relativeY }
-            : { x: 0.5, y: 0.5 };
-        const cx = pos.x * imgRect.w + imgRect.x;
-        const cy = pos.y * imgRect.h + imgRect.y;
-        return (
-          <div
-            key={child.fingerprint}
-            onClick={(e) => { e.stopPropagation(); onNavigateChild(child); }}
-            className="absolute cursor-pointer z-10 group"
-            style={{ left: cx - 8, top: cy - 8 }}
-          >
-            <div className="w-4 h-4 bg-emerald-500/80 rotate-45 rounded-sm group-hover:bg-emerald-500 group-hover:scale-125 transition-all" />
-            <span className="absolute -top-5 left-1/2 -translate-x-1/2 text-[10px] text-emerald-600 dark:text-emerald-400 bg-white/90 dark:bg-zinc-900/90 px-1 rounded whitespace-nowrap opacity-0 group-hover:opacity-100 transition-opacity">
-              {inferPageName(child)}
-            </span>
-          </div>
-        );
-      })}
-
-      {/* 点击空白区域取消选中 */}
-      <div className="absolute inset-0 -z-10" onClick={handleBgClick} />
-    </div>
-  );
-}
-
-// ── Page Tree ──
-
-interface PageTreeNode {
-  page: UICacheRow;
-  children: PageTreeNode[];
-}
-
-function buildPageTree(pages: UICacheRow[]): PageTreeNode[] {
-  const byFp = new Map(pages.map(p => [p.fingerprint, { page: p, children: [] as PageTreeNode[] }]));
-  const roots: PageTreeNode[] = [];
-  for (const node of byFp.values()) {
-    const parentFp = node.page.parent_fingerprint;
-    if (parentFp && byFp.has(parentFp)) {
-      byFp.get(parentFp)!.children.push(node);
-    } else {
-      roots.push(node);
-    }
-  }
-  return roots;
-}
-
-function PageTreeItem({ node, selectedFp, onSelect, onDelete, depth }: {
-  node: PageTreeNode;
-  selectedFp: string | null;
-  onSelect: (page: UICacheRow) => void;
-  onDelete: (fp: string) => void;
-  depth: number;
-}) {
-  const [expanded, setExpanded] = useState(true);
-  const trigger = parseTrigger(node.page.trigger_json);
-  const isSelected = selectedFp === node.page.fingerprint;
-  const hasChildren = node.children.length > 0;
-
-  return (
-    <div>
-      <div
-        className={`group flex items-center rounded transition-colors ${
-          isSelected
-            ? 'bg-blue-100 dark:bg-blue-900/30'
-            : 'hover:bg-zinc-100 dark:hover:bg-zinc-800'
-        }`}
-        style={{ paddingLeft: depth * 16 }}
-      >
-        {hasChildren ? (
-          <button
-            onClick={() => setExpanded(!expanded)}
-            className="p-0.5 text-zinc-400 hover:text-zinc-600 shrink-0"
-          >
-            <ChevronRight size={12} className={`transition-transform ${expanded ? 'rotate-90' : ''}`} />
-          </button>
-        ) : (
-          <span className="w-4 shrink-0" />
-        )}
-        <button
-          onClick={() => onSelect(node.page)}
-          className="flex-1 text-left px-1.5 py-1.5 text-sm min-w-0"
-        >
-          <span className={`truncate block ${isSelected ? 'text-blue-700 dark:text-blue-300' : 'text-zinc-700 dark:text-zinc-300'}`}>
-            {inferPageName(node.page)}
-          </span>
-          {trigger && (
-            <div className="text-xs text-zinc-400 mt-0.5 flex items-center gap-1">
-              <MousePointerClick size={10} />
-              <span className="truncate">{trigger.detail}</span>
+              {embeddingProgress && <p className="mt-2 text-[11px] text-purple-600 dark:text-purple-400">{embeddingProgress}</p>}
+              {contentMsg && <p className="mt-2 text-[11px] text-zinc-500 whitespace-pre-line">{contentMsg}</p>}
             </div>
-          )}
-        </button>
-        <button
-          onClick={(e) => { e.stopPropagation(); onDelete(node.page.fingerprint); }}
-          className="p-1 text-zinc-300 dark:text-zinc-600 hover:text-red-500 opacity-0 group-hover:opacity-100 transition-all shrink-0"
-          title="删除此页面"
-        >
-          <Trash2 size={12} />
-        </button>
+
+            {/* 扫描范围 */}
+            <div>
+              <h2 className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100 mb-2">扫描范围</h2>
+              <div className="space-y-2">
+                {roots.map(r => (
+                  <div key={r.id} className="flex items-center gap-2 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-800 bg-white dark:bg-zinc-950">
+                    <FolderOpen size={14} className="text-zinc-400" />
+                    <span className="flex-1 text-[12px] text-zinc-700 dark:text-zinc-300 break-all">{r.root}</span>
+                    {r.last_scanned_at && (
+                      <span className="text-[10px] text-zinc-400">上次 {r.last_scanned_at.slice(0, 10)}</span>
+                    )}
+                    <button
+                      onClick={async () => { await getKnowledgeBase().toggleRoot(r.id, !r.enabled); await loadIndex(); }}
+                      className={`px-2 py-1 rounded text-[10px] ${r.enabled ? 'bg-emerald-100 text-emerald-700 dark:bg-emerald-900 dark:text-emerald-300' : 'bg-zinc-100 text-zinc-500 dark:bg-zinc-800'}`}
+                    >
+                      {r.enabled ? '启用中' : '已停用'}
+                    </button>
+                    <button
+                      onClick={() => doRefresh(r.root)}
+                      disabled={busy}
+                      className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400"
+                      title="扫描此目录"
+                    >
+                      <RefreshCw size={13} />
+                    </button>
+                    <button
+                      onClick={async () => { await getKnowledgeBase().removeRoot(r.id); await loadIndex(); }}
+                      className="p-1 rounded hover:bg-zinc-100 dark:hover:bg-zinc-800 text-zinc-400"
+                      title="移除"
+                    >
+                      <Trash2 size={13} />
+                    </button>
+                  </div>
+                ))}
+                {roots.length === 0 && (
+                  <p className="text-[12px] text-zinc-500">暂无扫描范围。添加目录后点「全量刷新」建立文件位置索引。</p>
+                )}
+                <div className="flex items-center gap-2">
+                  <input
+                    value={newRoot}
+                    onChange={e => setNewRoot(e.target.value)}
+                    placeholder="添加扫描根目录绝对路径，如 D:\\work"
+                    className="flex-1 px-3 py-2 rounded-lg border border-zinc-200 dark:border-zinc-700 bg-white dark:bg-zinc-950 text-[12px]"
+                  />
+                  <button
+                    onClick={async () => {
+                      if (!newRoot.trim()) return;
+                      await getKnowledgeBase().addRoot(newRoot.trim());
+                      setNewRoot('');
+                      await loadIndex();
+                    }}
+                    className="flex items-center gap-1 px-3 py-2 rounded-lg text-[12px] bg-zinc-100 dark:bg-zinc-800 hover:bg-zinc-200 dark:hover:bg-zinc-700"
+                  >
+                    <Plus size={13} />添加
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* 危险操作 */}
+            <div>
+              <h2 className="text-[13px] font-medium text-zinc-900 dark:text-zinc-100 mb-2">清空</h2>
+              <button
+                onClick={async () => {
+                  if (!confirm('确定清空全部知识条目？此操作不可恢复。')) return;
+                  await getKnowledgeBase().clearAll();
+                  await loadIndex();
+                }}
+                className="flex items-center gap-1.5 px-3 py-2 rounded-lg text-[12px] bg-red-50 dark:bg-red-950 text-red-600 dark:text-red-400 hover:bg-red-100 dark:hover:bg-red-900"
+              >
+                <Trash2 size={13} />清空知识库
+              </button>
+            </div>
+          </div>
+        )}
       </div>
-      {expanded && node.children.map(child => (
-        <PageTreeItem
-          key={child.page.fingerprint}
-          node={child}
-          selectedFp={selectedFp}
-          onSelect={onSelect}
-          onDelete={onDelete}
-          depth={depth + 1}
-        />
-      ))}
     </div>
   );
-}
-
-/** 获取页面自身的注解，排除属于子组件的元素 */
-function getOwnAnnotations(page: UICacheRow, allPages: UICacheRow[]): SemanticAnnotation[] {
-  const own = getAnnotations(page);
-  // 收集所有子组件的 fingerprint
-  const childFps = new Set(allPages.filter(p => p.parent_fingerprint === page.fingerprint).map(p => p.fingerprint));
-  if (childFps.size === 0) return own;
-  // 过滤掉与子组件 fingerprint 匹配的注解（理论上子组件元素不应出现在父页面，但以防万一）
-  return own;
-}
-
-// ── Helpers ──
-
-function parseTrigger(json: string | null | undefined): TriggerInfo | null {
-  if (!json) return null;
-  try { return JSON.parse(json); } catch { return null; }
-}
-
-function getAnnotations(row: UICacheRow): SemanticAnnotation[] {
-  try { return JSON.parse(row.semantic_annotations); } catch { return []; }
-}
-
-function inferPageName(row: UICacheRow): string {
-  if (row.app_name && row.window_class) return `${row.app_name}-${row.window_class}`;
-  return row.app_name || row.fingerprint.slice(0, 12);
 }

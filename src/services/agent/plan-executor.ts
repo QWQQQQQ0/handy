@@ -9,7 +9,7 @@ import type { StateMachine } from '../state-machine';
 import { AgentEndpoint } from '@/api/types';
 import { apiStreamCompat } from '@/api/client';
 import { PageKnowledgeService } from '@/services/page-knowledge';
-import { compressImage } from '@/utils/image';
+import { compressImageForLlm } from '@/utils/image';
 import { truncateToolResult } from '@/utils/content';
 
 /**
@@ -79,11 +79,14 @@ ${currentStateRule}- Use UIA tools for interaction when possible (the focused wi
 Example:
 [{"function":{"name":"desktop_open_app","arguments":"{\\"name\\":\\"记事本\\"}"}},{"function":{"name":"desktop_wait","arguments":"{\\"milliseconds\\":2000}"}},{"function":{"name":"desktop_done","arguments":"{\\"message\\":\\"已打开记事本\\"}"}]}]`;
 
-  // Build tools from skill executor, apply tool filter
-  const allTools = deps.skillExecutor.buildToolsForLLM();
-  const resolvedTools = toolFilter
-    ? allTools.filter(t => { const fn = t['function'] as Record<string, string> | undefined; return fn?.name ? toolFilter.has(fn.name) : false; })
-    : allTools;
+  // Build tools from skill executor, apply tool filter.
+  // 无 toolFilter 时按规划场景的 skill 兜底，避免把全部工具的完整 schema 一次性发给 LLM。
+  const resolvedTools = deps.skillExecutor.buildToolsForLLM(
+    toolFilter ?? deps.skillExecutor.toolNamesOf([
+      'desktop_screen', 'desktop_uia', 'web_screen', 'office_doc',
+      'code_tools', 'chat_tools', 'knowledge_tools',
+    ]),
+  );
 
   if (resolvedTools.length === 0) return null;
 
@@ -265,7 +268,7 @@ Example:
     if (imageData) {
       let imageUrl = imageData;
       try {
-        const compressed = await compressImage(imageData);
+        const compressed = await compressImageForLlm(imageData);
         imageUrl = compressed.dataUrl;
       } catch { /* 压缩失败用原图 */ }
       verifyMessages.push({

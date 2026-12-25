@@ -60,6 +60,7 @@ interface RawFrontmatter {
     description_cn?: string;
     parameters?: Record<string, unknown>;
     returns?: string;
+    menu?: string;
   }>;
   implementation?: string;
   'x-i18n'?: SkillI18n;
@@ -109,6 +110,7 @@ export function parseStandardSkillMd(md: string): StandardSkillConfig {
     returns: t.returns,
     nameCn: t.name_cn,
     descriptionCn: t.description_cn,
+    menu: t.menu === 'inline' ? ('inline' as const) : undefined,
   }));
 
   // Normalize x-i18n tools keys: map name_cn/description_cn

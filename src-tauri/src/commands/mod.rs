@@ -4,9 +4,11 @@
 #[cfg(windows)] pub mod app;
 #[cfg(windows)] pub mod app_index;
 pub mod bridge;
+pub mod lifecycle;
 #[cfg(windows)] pub mod capture;
 #[cfg(windows)] pub mod gdi_utils;
 pub mod image_process;
 pub mod file_util;
+pub mod kb_scan;
 #[cfg(windows)] pub mod global_listener;
 pub mod global_state;

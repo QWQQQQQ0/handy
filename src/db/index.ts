@@ -23,6 +23,29 @@ CREATE TABLE IF NOT EXISTS messages (
   content TEXT, timestamp TEXT
 );
 
+-- 上下文压缩归档：一次折叠的元信息。原文行仍留在 messages（compacted=1），此表只记批次与摘要引用。
+CREATE TABLE IF NOT EXISTS context_archives (
+  id TEXT PRIMARY KEY,
+  conversation_id TEXT NOT NULL,
+  created_at TEXT NOT NULL,
+  reason TEXT NOT NULL,
+  keep_count INTEGER NOT NULL,
+  summary_message_id TEXT NOT NULL,
+  message_count INTEGER NOT NULL,
+  model TEXT,
+  restored_at TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_ctx_archives_conv ON context_archives(conversation_id, created_at);
+
+-- 归档快照：每条被折叠消息的完整 DB 形状副本，恢复时的真相源（即使原行后来被删也能还原）
+CREATE TABLE IF NOT EXISTS context_archive_messages (
+  archive_id TEXT NOT NULL,
+  seq INTEGER NOT NULL,
+  message_id TEXT NOT NULL,
+  snapshot_json TEXT NOT NULL,
+  PRIMARY KEY (archive_id, message_id)
+);
+
 CREATE TABLE IF NOT EXISTS savedApps (
   id TEXT PRIMARY KEY, name TEXT, code TEXT, created_at TEXT,
   description TEXT DEFAULT '',
@@ -31,6 +54,18 @@ CREATE TABLE IF NOT EXISTS savedApps (
   entry_file TEXT DEFAULT '',
   updated_at TEXT
 );
+
+CREATE TABLE IF NOT EXISTS project_sessions (
+  id TEXT PRIMARY KEY,
+  project_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  prompt_path TEXT DEFAULT '',
+  status TEXT DEFAULT 'active',
+  sort_order INTEGER DEFAULT 0,
+  created_at TEXT DEFAULT (datetime('now')),
+  updated_at TEXT DEFAULT (datetime('now'))
+);
+CREATE INDEX IF NOT EXISTS idx_sessions_project ON project_sessions(project_id, sort_order);
 
 CREATE TABLE IF NOT EXISTS skills (
   id TEXT PRIMARY KEY, name TEXT NOT NULL, description TEXT DEFAULT '',
@@ -290,6 +325,99 @@ CREATE TABLE IF NOT EXISTS agents (
   created_at TEXT DEFAULT (datetime('now')),
   updated_at TEXT DEFAULT (datetime('now'))
 );
+
+CREATE TABLE IF NOT EXISTS kb_items (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  type TEXT NOT NULL,
+  title TEXT NOT NULL,
+  content TEXT,
+  path TEXT,
+  source TEXT NOT NULL,
+  source_ref TEXT,
+  tags TEXT DEFAULT '[]',
+  happened_at TEXT,
+  ingested_at TEXT NOT NULL DEFAULT (datetime('now')),
+  importance INTEGER DEFAULT 5,
+  use_count INTEGER DEFAULT 0,
+  last_used_at TEXT,
+  status TEXT DEFAULT 'active',
+  dedup_key TEXT NOT NULL UNIQUE,
+  ext TEXT,
+  size INTEGER
+);
+CREATE INDEX IF NOT EXISTS idx_kb_items_type ON kb_items(type, status);
+CREATE INDEX IF NOT EXISTS idx_kb_items_path ON kb_items(path);
+CREATE INDEX IF NOT EXISTS idx_kb_items_happened ON kb_items(happened_at);
+CREATE INDEX IF NOT EXISTS idx_kb_items_ext ON kb_items(ext, status);
+
+CREATE TABLE IF NOT EXISTS kb_aliases (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  alias TEXT NOT NULL UNIQUE,
+  target_path TEXT,
+  target_item_id INTEGER,
+  created_at TEXT DEFAULT (datetime('now'))
+);
+
+CREATE TABLE IF NOT EXISTS kb_scan_roots (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  root TEXT NOT NULL UNIQUE,
+  excludes TEXT DEFAULT '[]',
+  enabled INTEGER DEFAULT 1,
+  watch_enabled INTEGER DEFAULT 0,
+  last_scanned_at TEXT
+);
+
+CREATE TABLE IF NOT EXISTS kb_chunks (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  item_id INTEGER NOT NULL,
+  chunk_index INTEGER NOT NULL,
+  content TEXT NOT NULL,
+  embed_input TEXT,
+  embedding TEXT,
+  dim INTEGER,
+  model_id TEXT,
+  quality REAL DEFAULT 1.0,
+  created_at TEXT DEFAULT (datetime('now')),
+  UNIQUE(item_id, chunk_index)
+);
+CREATE INDEX IF NOT EXISTS idx_kb_chunks_item ON kb_chunks(item_id);
+CREATE INDEX IF NOT EXISTS idx_kb_chunks_model ON kb_chunks(model_id);
+
+CREATE TABLE IF NOT EXISTS app_audit (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  ts INTEGER NOT NULL,
+  tool_name TEXT NOT NULL,
+  danger_level TEXT NOT NULL,
+  params_json TEXT,
+  result_summary TEXT,
+  confirmed INTEGER DEFAULT 0,
+  session_id TEXT
+);
+CREATE INDEX IF NOT EXISTS idx_app_audit_ts ON app_audit(ts);
+CREATE INDEX IF NOT EXISTS idx_app_audit_tool ON app_audit(tool_name);
+
+CREATE TABLE IF NOT EXISTS system_prompt_overrides (
+  scenario TEXT PRIMARY KEY,
+  override_text TEXT NOT NULL,
+  updated_at INTEGER NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS feature_installs (
+  name TEXT NOT NULL,
+  version TEXT NOT NULL,
+  installed_at INTEGER NOT NULL,
+  manifest_json TEXT,
+  PRIMARY KEY (name, version)
+);
+
+CREATE TABLE IF NOT EXISTS skill_code_history (
+  id INTEGER PRIMARY KEY AUTOINCREMENT,
+  skill_id TEXT NOT NULL,
+  version INTEGER NOT NULL,
+  code TEXT NOT NULL,
+  saved_at INTEGER NOT NULL
+);
+CREATE INDEX IF NOT EXISTS idx_skill_history ON skill_code_history(skill_id, version);
 `;
 
 let _adapter: SQLiteAdapter | null = null;
@@ -373,6 +501,9 @@ async function runMigrations(db: SQLiteAdapter): Promise<void> {
   await addColumnIfMissing(db, 'skills', 'license', "TEXT DEFAULT ''");
   await addColumnIfMissing(db, 'skills', 'compatibility', "TEXT DEFAULT ''");
 
+  // skills — 7a 代码版本化（updated_at 已存在为 TEXT；version 新增，每次 updateSkill +1）
+  await addColumnIfMissing(db, 'skills', 'version', 'INTEGER DEFAULT 1');
+
   // scheduled_tasks
   await addColumnIfMissing(db, 'scheduled_tasks', 'monitor_target_json', "TEXT NOT NULL DEFAULT '{\"type\":\"fullscreen\"}'");
   await addColumnIfMissing(db, 'scheduled_tasks', 'region_mode', "TEXT NOT NULL DEFAULT 'manual'");
@@ -413,6 +544,14 @@ async function runMigrations(db: SQLiteAdapter): Promise<void> {
   await addColumnIfMissing(db, 'messages', 'agent_internal', 'INTEGER DEFAULT 0');
   await addColumnIfMissing(db, 'messages', 'agent_type', "TEXT DEFAULT ''");
 
+  // messages — 上下文压缩：compacted=1 的行已被折叠（loadMessages 排除，原文仍在表内可查）
+  // compaction_id 指向 context_archives.id；context_summary=1 标记压缩摘要消息本身。
+  // 注意与 is_summarized 语义不同（那是 memory-compressor 的"已进长期记忆管线"标记），不可混用。
+  await addColumnIfMissing(db, 'messages', 'compacted', 'INTEGER DEFAULT 0');
+  await addColumnIfMissing(db, 'messages', 'compaction_id', 'TEXT');
+  await addColumnIfMissing(db, 'messages', 'context_summary', 'INTEGER DEFAULT 0');
+  try { await db.execute('CREATE INDEX IF NOT EXISTS idx_messages_compacted ON messages(conversation_id, compacted)'); } catch {}
+
   // savedApps — multi-file project support
   await addColumnIfMissing(db, 'savedApps', 'description', "TEXT DEFAULT ''");
   await addColumnIfMissing(db, 'savedApps', 'project_type', "TEXT DEFAULT 'single'");
@@ -421,6 +560,25 @@ async function runMigrations(db: SQLiteAdapter): Promise<void> {
   await addColumnIfMissing(db, 'savedApps', 'updated_at', 'TEXT');
   await addColumnIfMissing(db, 'savedApps', 'source_type', "TEXT DEFAULT 'generated'");
   await addColumnIfMissing(db, 'savedApps', 'local_path', "TEXT DEFAULT ''");
+
+  // savedApps — project workspace extension
+  await addColumnIfMissing(db, 'savedApps', 'goal', "TEXT DEFAULT ''");
+  await addColumnIfMissing(db, 'savedApps', 'kind', "TEXT DEFAULT 'generic'");
+  await addColumnIfMissing(db, 'savedApps', 'project_dir', "TEXT DEFAULT ''");
+  await addColumnIfMissing(db, 'savedApps', 'prompt_path', "TEXT DEFAULT ''");
+  await addColumnIfMissing(db, 'savedApps', 'tools_json', "TEXT DEFAULT '[]'");
+  await addColumnIfMissing(db, 'savedApps', 'override_base_prompt', 'INTEGER DEFAULT 0');
+
+  // kb_items — 文件元数据（mtime 复用 happened_at；ext/size 供类型筛选与变更检测 fast-path）
+  await addColumnIfMissing(db, 'kb_items', 'ext', 'TEXT');
+  await addColumnIfMissing(db, 'kb_items', 'size', 'INTEGER');
+  await addColumnIfMissing(db, 'kb_scan_roots', 'watch_enabled', 'INTEGER DEFAULT 0');
+
+  // kb_items — 内容索引（向量库）：索引时间/分块数/内容指纹（size:mtime 或内容哈希，增量检测用）
+  await addColumnIfMissing(db, 'kb_items', 'content_indexed_at', 'TEXT');
+  await addColumnIfMissing(db, 'kb_items', 'chunk_count', 'INTEGER DEFAULT 0');
+  await addColumnIfMissing(db, 'kb_items', 'content_fp', 'TEXT');
+  try { await db.execute("CREATE INDEX IF NOT EXISTS idx_kb_items_ext ON kb_items(ext, status)"); } catch {}
 
   // data migrations
   try { await db.execute("UPDATE scheduled_tasks SET diff_strategy = 'fast_visual' WHERE diff_strategy = 'pixel_hash'"); } catch {}
@@ -460,10 +618,13 @@ export type {
   ConversationRow,
   MessageRow,
   SavedAppRow,
+  ProjectSessionRow,
   SkillRow,
   TaskTreeRow,
   AgentProcessLogRow,
   AgentMessageRow,
   PackageRegistryRow,
   CodeRegistryRow,
+  ContextArchiveRow,
+  ContextArchiveMessageRow,
 } from './types';

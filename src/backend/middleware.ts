@@ -26,7 +26,9 @@ import {
   handleWebAgent,
   handleCodeAgent,
   handleFreeAgent,
+  handleProjectAgent,
 } from './handlers';
+import { handleMcpListTools, handleMcpListServers, handleMcpCallTool, handleMcpAddServer, handleMcpRemoveServer } from './mcp';
 
 // ── 路由表：端点 → handler → 是否流式 ──
 
@@ -61,6 +63,12 @@ const routes: Record<string, RouteEntry> = {
   [AgentEndpoint.webAgent]:                   { handler: handleWebAgent as HandlerFn,               streaming: true },
   [AgentEndpoint.codeAgent]:                  { handler: handleCodeAgent as HandlerFn,              streaming: true },
   [AgentEndpoint.freeAgent]:                  { handler: handleFreeAgent as HandlerFn,              streaming: true },
+  [AgentEndpoint.projectAgent]:               { handler: handleProjectAgent as HandlerFn,           streaming: true },
+  '/mcp/tools':                               { handler: handleMcpListTools as HandlerFn,           streaming: false, requiresProvider: false },
+  '/mcp/servers':                             { handler: handleMcpListServers as HandlerFn,         streaming: false, requiresProvider: false },
+  '/mcp/call':                                { handler: handleMcpCallTool as HandlerFn,            streaming: false, requiresProvider: false },
+  '/mcp/add':                                 { handler: handleMcpAddServer as HandlerFn,           streaming: false, requiresProvider: false },
+  '/mcp/remove':                              { handler: handleMcpRemoveServer as HandlerFn,        streaming: false, requiresProvider: false },
 };
 
 // ── 请求体解析 ──
@@ -78,7 +86,6 @@ async function parseBody(req: IncomingMessage): Promise<AgentRequestBody> {
       clearTimeout(timeout);
       try {
         const buf = Buffer.concat(chunks);
-        console.log(`[parseBody] raw=${buf.length}B`);
 
         const tryDecode = (encoding: 'utf8' | 'gbk'): string => {
           if (encoding === 'utf8') return buf.toString('utf-8');
@@ -104,7 +111,6 @@ async function parseBody(req: IncomingMessage): Promise<AgentRequestBody> {
         // ── Resolution ──
         // Case 1: only UTF-8 parses → use it (most common: pure ASCII or correct UTF-8)
         if (utf8Obj && !gbkObj) {
-          console.log(`[parseBody] ✓ UTF-8 only (${utf8Body.length} chars)`);
           resolve(utf8Obj as AgentRequestBody);
           return;
         }
@@ -119,7 +125,6 @@ async function parseBody(req: IncomingMessage): Promise<AgentRequestBody> {
           const utf8Ok = cwdExists(utf8Obj);
           const gbkOk = cwdExists(gbkObj);
           if (utf8Ok && !gbkOk) {
-            console.log(`[parseBody] ✓ UTF-8 (cwd tiebreaker, ${utf8Body.length} chars)`);
             resolve(utf8Obj as AgentRequestBody);
             return;
           }
@@ -129,7 +134,6 @@ async function parseBody(req: IncomingMessage): Promise<AgentRequestBody> {
             return;
           }
           // Both or neither cwd exists → prefer UTF-8
-          console.log(`[parseBody] ✓ UTF-8 (default, ${utf8Body.length} chars)`);
           resolve(utf8Obj as AgentRequestBody);
           return;
         }

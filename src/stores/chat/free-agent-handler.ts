@@ -1,7 +1,18 @@
 import type { ChatMessage, LLMMessage } from '@/types/message';
 import type { ToolCallEntry } from '@/types/chat';
 import type { SQLiteAdapter } from '@/db/adapter';
+import type { ProviderConfig } from '@/types/provider';
 import type { FreeAgentGateway } from '@/services/free-agent';
+import { buildLLMHistory } from './build-llm-history';
+import {
+  ModelScenario,
+  MAX_TOKENS_PER_SCENARIO,
+  estimateTokensOf,
+} from '@/services/llm-gateway/gateway';
+import { compactConversation, DEFAULT_KEEP_RECENT } from '@/services/context-compaction';
+
+// 预检用的系统提示 + 工具文本余量（后端 checkLength 看到的比 chatMessages 多出这两块）
+const BUDGET_RESERVE_TOKENS = 3000;
 
 export interface FreeAgentContext {
   get: () => { messages: ChatMessage[] };
@@ -47,30 +58,44 @@ export async function handleFreeAgent(ctx: FreeAgentContext): Promise<boolean> {
     };
 
     // 构建对话历史：不过滤 _agentInternal（已统一为 0），所有消息直接注入
+    // 注意：historyBeforeCurrent 是 send-message 在 loadMessages 替换 store 之前捕获的**过期数组引用**，
+    // 它不含本轮 user 消息（那条走 goal 参数单独传）。压缩会重写 store，所以压缩后必须按 id 过滤重建，
+    // 不能假设这个快照被原地改了。
     console.log(`[FreeAgent] historyBeforeCurrent: ${historyBeforeCurrent.length} 条`);
+    const historyIds = new Set(historyBeforeCurrent.map((m) => m.id));
     for (const m of historyBeforeCurrent) {
       console.log(`  [${m.role}] toolCalls=${(m as any).toolCalls?.length ?? 'none'} toolCallId=${(m as any).toolCallId ?? 'none'} content=${typeof m.content === 'string' ? m.content.substring(0, 60) : '[array]'}`);
     }
 
-    const chatMessages: LLMMessage[] = historyBeforeCurrent
-      .filter((m) => m.role !== 'system')
-      .map((m): LLMMessage => {
-        const msgContent: string | { type: string; [k: string]: unknown }[] =
-          typeof m.content === 'string' ? m.content
-          : Array.isArray(m.content) ? m.content as { type: string; [k: string]: unknown }[]
-          : '';
-        const base: LLMMessage = {
-          role: m.role,
-          content: msgContent,
-        };
-        if (m.role === 'assistant' && m.toolCalls) {
-          base.toolCalls = m.toolCalls;
+    let chatMessages: LLMMessage[] = buildLLMHistory(historyBeforeCurrent, { includeInternal: true });
+
+    // 入口预压缩：超预算就先折一次，否则 FreeAgent 起步就撞 checkLength。
+    // （运行中途 runner 内部 messages[] 的压缩留待下期，见 docs 里的范围说明。）
+    {
+      const providerCfg = provider as unknown as ProviderConfig;
+      const budget = MAX_TOKENS_PER_SCENARIO[ModelScenario.freeAgent];
+      const est = estimateTokensOf(chatMessages) + BUDGET_RESERVE_TOKENS;
+      if (est > budget) {
+        const res = await compactConversation({
+          conversationId,
+          messages: get().messages,
+          keepRecent: DEFAULT_KEEP_RECENT,
+          reason: 'auto',
+          provider: providerCfg,
+          apiKey,
+          model: providerCfg.model,
+        });
+        if (res.compacted) {
+          // 保留区里含本轮 user 消息（走 goal 传），用 historyIds 把它排除掉
+          chatMessages = buildLLMHistory(
+            get().messages.filter((m) => m._contextSummary === true || historyIds.has(m.id)),
+            { includeInternal: true },
+          );
+          console.log(`[FreeAgent] 入口预压缩完成：折叠 ${res.foldedCount} 条，chatMessages 重建为 ${chatMessages.length} 条`);
         }
-        if (m.role === 'tool' && m.toolCallId) {
-          base.toolCallId = m.toolCallId;
-        }
-        return base;
-      });
+      }
+    }
+
     console.log(`[FreeAgent] chatMessages: ${chatMessages.length} 条`);
     for (const m of chatMessages) {
       console.log(`  [${m.role}] toolCalls=${m.toolCalls?.length ?? 'none'} toolCallId=${m.toolCallId ?? 'none'} content=${typeof m.content === 'string' ? m.content.substring(0, 60) : '[array]'}`);

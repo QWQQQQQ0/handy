@@ -14,7 +14,7 @@ usage: |-
   1. **Launch browser**: web_launch — auto-detects running browser or launches Chrome/Edge
   2. **Navigate**: web_navigate({url:"https://example.com"})
   3. **Discover elements**: web_get_interactive — returns DOM nodes with selectors
-  4. **Interact**: web_click({selector:"..."}) / web_fill({selector:"...", text:"..."})
+  4. **Interact**: web_click({selector:"..."}) / web_fill({selector:"...", text:"..."}) / web_scroll({dy:500})
   5. **Close**: web_close
 
   ## Smart Browser Detection
@@ -113,6 +113,19 @@ tools:
       required: [selector, text]
     returns: '{"success":true/false,"info":"fill result info"}'
 
+  - name: web_scroll
+    description: Scroll the page by a vertical pixel delta. Positive dy scrolls down.
+    parameters:
+      type: object
+      properties:
+        dy:
+          type: number
+          description: Vertical scroll amount in pixels (positive = down, negative = up)
+        delta_y:
+          type: number
+          description: Alias of dy
+    returns: '{"success":true/false,"info":"scroll result info"}'
+
   - name: web_close
     description: Close the browser instance.
     parameters:
@@ -204,6 +217,9 @@ x-i18n:
     web_fill:
       name_cn: 填写输入框
       description_cn: 通过 CSS 选择器填写输入框。
+    web_scroll:
+      name_cn: 滚动页面
+      description_cn: 按垂直像素偏移量滚动页面，正值向下滚动。
     web_close:
       name_cn: 关闭浏览器
       description_cn: 关闭浏览器实例。

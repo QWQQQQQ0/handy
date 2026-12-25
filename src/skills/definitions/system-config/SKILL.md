@@ -12,21 +12,25 @@ usage: |-
 
   - **List skills**: list_skills — all registered skills with status
   - **Toggle skill**: toggle_skill({skill_id, enabled}) — enable/disable a skill
+  - **Save skill**: save_skill({skill_md, implementation?}) — create/update a user-defined skill
   - **List models**: list_models — all configured providers
   - **Switch model**: switch_model({provider_id}) — change default provider
   - **Add model**: add_model({name, type, baseUrl, model, apiKey}) — register new provider
   - **Update model**: update_model({id, ...}) — modify existing provider
   - **Settings**: get_settings / update_settings({themeMode?, locale?, ...})
-  - **Tasks**: list_scheduled_tasks — view all background tasks
+  - **Tasks**: list_tasks_brief — view all background tasks (brief); use scheduler_tools list_scheduled_tasks for detail
+  - **MCP**: add_mcp_server / list_mcp_servers / use_mcp_server / remove_mcp_server — manage MCP services
 
 tools:
   - name: list_skills
+    menu: inline
     description: List all registered skills (builtin and user-defined) with their status
     parameters:
       type: object
       properties: {}
       required: []
   - name: toggle_skill
+    menu: inline
     description: Enable or disable a skill by its ID
     parameters:
       type: object
@@ -38,6 +42,22 @@ tools:
           type: boolean
           description: true to enable, false to disable
       required: [skill_id, enabled]
+  - name: save_skill
+    description: >-
+      Create or save a user-defined skill from a SKILL.md definition. Provide the
+      full SKILL.md text (YAML frontmatter with name/description/tools, optionally
+      an implementation field) and an optional skill-level implementation
+      (JavaScript function body). The skill becomes immediately available.
+    parameters:
+      type: object
+      properties:
+        skill_md:
+          type: string
+          description: 'Complete SKILL.md content (YAML frontmatter with name/description/tools, optionally implementation)'
+        implementation:
+          type: string
+          description: 'Optional skill-level JS implementation body, executed via new Function(params, skill, executor). Overrides skill_md implementation if both provided.'
+      required: [skill_md]
   - name: list_models
     description: List all configured model providers with their settings
     parameters:
@@ -146,12 +166,81 @@ tools:
         enableGlobalListener:
           type: boolean
           description: Enable global input listener
-  - name: list_scheduled_tasks
-    description: List all scheduled background tasks (timers, screen watchers, etc.)
+        selfControlTrustMode:
+          type: string
+          enum: [strict, normal, auto]
+          description: 'Self-control trust mode. strict: confirm all writes; normal: confirm dangerous+; auto: confirm self-modify only'
+  - name: list_tasks_brief
+    description: >-
+      List all scheduled background tasks in brief (id, name, type, enabled only).
+      For detailed task status use list_scheduled_tasks in scheduler_tools.
     parameters:
       type: object
       properties: {}
       required: []
+  - name: list_watchers
+    description: '[Deprecated] List all scheduled background tasks in brief. Use list_tasks_brief instead.'
+    parameters:
+      type: object
+      properties: {}
+      required: []
+
+  - name: add_mcp_server
+    description: >-
+      Dynamically connect an MCP server and immediately expose its tools
+      (no restart). Provide the service name, its streamable HTTP URL, and
+      optional Bearer token.
+    parameters:
+      type: object
+      properties:
+        name:
+          type: string
+          description: 'Service name (unique identifier, e.g. cap-rag)'
+        description:
+          type: string
+          description: 'Optional service purpose description'
+        url:
+          type: string
+          description: 'Streamable HTTP URL of the MCP service, e.g. http://host:18080/mcp'
+        authorization:
+          type: string
+          description: 'Optional Bearer token (with or without "Bearer " prefix)'
+        headers:
+          type: object
+          description: 'Optional extra request headers (object)'
+      required: [name, url]
+
+  - name: remove_mcp_server
+    description: Disconnect and remove a previously connected MCP server by name
+    parameters:
+      type: object
+      properties:
+        name:
+          type: string
+          description: Name of the MCP service to remove
+      required: [name]
+
+  - name: list_mcp_servers
+    description: List all connected MCP services and their enabled status
+    parameters:
+      type: object
+      properties: {}
+      required: []
+
+  - name: use_mcp_server
+    description: >-
+      Enable or disable a connected MCP service so its tools become available.
+      Call with enable=true before using that service's tools.
+    parameters:
+      type: object
+      properties:
+        name:
+          type: string
+          description: 'MCP service name (see list_mcp_servers)'
+        enable:
+          type: boolean
+          description: 'true to enable / false to disable (default true)'
+      required: [name]
 
 x-i18n:
   name_cn: 系统配置
@@ -164,6 +253,9 @@ x-i18n:
     toggle_skill:
       name_cn: 切换技能
       description_cn: 按 ID 启用或禁用技能
+    save_skill:
+      name_cn: 保存技能
+      description_cn: 从 SKILL.md 定义创建或保存用户自定义技能，保存后立即可用
     list_models:
       name_cn: 列出模型
       description_cn: 列出所有已配置的模型提供商及其设置
@@ -182,7 +274,22 @@ x-i18n:
     update_settings:
       name_cn: 更新设置
       description_cn: 更新应用设置，只修改提供的字段
-    list_scheduled_tasks:
-      name_cn: 列出后台任务
-      description_cn: 列出所有后台任务（定时任务、屏幕监控等）
+    list_tasks_brief:
+      name_cn: 列出后台任务（简版）
+      description_cn: 简要列出所有后台任务（仅 id、名称、类型、启用状态）
+    list_watchers:
+      name_cn: '[已废弃] 列出后台任务'
+      description_cn: 已废弃，请使用 list_tasks_brief
+    add_mcp_server:
+      name_cn: 添加 MCP 服务
+      description_cn: 动态连接一个 MCP 服务并立即启用其工具（无需重启）
+    remove_mcp_server:
+      name_cn: 移除 MCP 服务
+      description_cn: 按名称断开并移除一个已连接的 MCP 服务
+    list_mcp_servers:
+      name_cn: 列出 MCP 服务
+      description_cn: 列出所有已连接的 MCP 服务及其启用状态
+    use_mcp_server:
+      name_cn: 启用 MCP 服务
+      description_cn: 启用或停用一个已连接的 MCP 服务，使其工具对你可用
 ---

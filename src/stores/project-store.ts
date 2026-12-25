@@ -6,8 +6,16 @@ import { create } from 'zustand';
 export interface ActiveProject {
   id: string;
   name: string;
-  sourceType: 'generated' | 'imported';
+  sourceType: 'generated' | 'imported' | 'workspace';
   localPath: string;  // disk path for imported projects; empty for generated
+  /** workspace 项目根目录（绝对路径）；非 workspace 项目为空 */
+  projectDir?: string;
+  /** 工具白名单（workspace 项目用） */
+  tools?: string[];
+  /** 目标摘要 */
+  goal?: string;
+  /** 项目类型（自由文本） */
+  kind?: string;
 }
 
 const STORAGE_KEY = 'handy_active_project';

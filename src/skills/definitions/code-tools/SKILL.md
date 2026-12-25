@@ -51,6 +51,7 @@ tools:
     returns: '{"project_id":"uuid","name":"project name","files":{"filename":"content"},"entry_file":"index.html"}'
 
   - name: write_file
+    menu: inline
     description: Write code content to a file in the project directory
     parameters:
       type: object
@@ -65,6 +66,7 @@ tools:
     returns: '{"path":"absolute file path","written":true,"size":number}'
 
   - name: read_file
+    menu: inline
     description: >-
       Read file content. For large files, use offset/limit to read specific
       line ranges. Returns total_line_count so you can plan further reads.
@@ -107,6 +109,7 @@ tools:
     returns: '{"code":"generated source code","allBlocks":["individual code blocks"],"language":"the language used","files":{"filepath":"content"},"app_id":"uuid"}'
 
   - name: execute_code
+    menu: inline
     description: Execute code in a sandboxed environment and return the result
     parameters:
       type: object
@@ -125,6 +128,7 @@ tools:
     returns: '{"success":true/false,"output":"stdout/stderr text","result":"return value","error":"error if failed","duration_ms":number}'
 
   - name: save_code
+    menu: inline
     description: Save generated code to the code registry for future reuse
     parameters:
       type: object
@@ -167,6 +171,7 @@ tools:
     returns: '{"codes":[{"id":"uuid","name":"code name","language":"language","description":"...","tags":[...]}],"count":number}'
 
   - name: run_command
+    menu: inline
     description: >-
       Execute a shell command (cmd.exe on Windows, sh on Linux/Mac) and return
       stdout, stderr, and exit code.
@@ -186,6 +191,7 @@ tools:
     returns: '{"stdout":"command output","stderr":"error output","exit_code":number}'
 
   - name: grep_files
+    menu: inline
     description: >-
       Search file contents by regex pattern (like grep). Returns matching
       file paths, line numbers, and surrounding context.
@@ -214,6 +220,7 @@ tools:
     returns: '{"files":[{"path":"matched file path","matches":[{"line":number,"content":"matching line text"}]}],"total_matches":number}'
 
   - name: glob_files
+    menu: inline
     description: >-
       Find files by glob pattern (e.g. "**/*.ts", "src/**/*.test.*").
       Returns matching file paths sorted by modification time.
@@ -230,6 +237,7 @@ tools:
     returns: '{"files":["matched file path"],"count":number}'
 
   - name: web_search
+    menu: inline
     description: >-
       Search the web via DuckDuckGo and return title, URL, and snippet for
       each result. Use this to find current information, documentation, or
@@ -248,6 +256,7 @@ tools:
       required: [query]
 
   - name: web_fetch
+    menu: inline
     description: >-
       Fetch and extract text content from a URL. Use this after web_search to
       read a specific page in detail. Returns clean text (HTML tags stripped).

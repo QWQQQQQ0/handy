@@ -25,13 +25,14 @@ export class SchedulerToolsSkill implements Skill {
         'Use this when: (1) the user explicitly asks to repeat something on a schedule ("check every 5 minutes", "remind me hourly"), ' +
         'or (2) you determine the current task needs periodic follow-up that you cannot do in the current session. ' +
         'Do NOT use this for one-time immediate actions — just execute those directly. ' +
-        'The created task will invoke a new agent session each time it fires, with the goal_template as its instruction.',
+        'The created task will invoke a new agent session each time it fires, with the goal_template as its instruction. ' +
+        'Config format: spec_get("task-config").',
       nameCn: '创建定时任务',
       descriptionCn:
         '创建一个持久化的定时任务，按固定间隔自动唤醒并执行。任务会存入数据库，应用重启后仍在。' +
         '适用场景：(1) 用户明确要求周期性执行（"每5分钟检查"），' +
         '(2) 当前任务需要后续跟进但你无法在当前会话中完成。' +
-        '不要用于一次性即时操作——直接执行即可。',
+        '不要用于一次性即时操作——直接执行即可。配置格式见 spec_get("task-config")。',
       parameters: {
         type: 'object',
         properties: {
@@ -74,13 +75,14 @@ export class SchedulerToolsSkill implements Skill {
         'Use this when: (1) the user wants to react to UI changes in a desktop app ("notify me when a download completes", "watch for price changes on a dashboard"), ' +
         'or (2) the user wants continuous monitoring of a specific window. ' +
         'This tool ONLY works for desktop applications — do NOT use it for web pages or file monitoring. ' +
-        'The task survives app restarts and runs until cancelled.',
+        'The task survives app restarts and runs until cancelled. ' +
+        'Config format: spec_get("task-config").',
       nameCn: '创建屏幕监控',
       descriptionCn:
         '创建一个持久化的屏幕监控任务，监控桌面应用窗口的画面变化。检测到变化时自动触发 Agent 分析截图并执行操作。' +
         '适用场景：(1) 用户需要对桌面应用界面变化做出反应（"下载完成时通知我"、"数据看板变化时提醒"），' +
         '(2) 用户需要持续监控某个窗口。' +
-        '仅适用于桌面应用，不要用于网页或文件监控。任务在应用重启后仍会运行，直到被取消。',
+        '仅适用于桌面应用，不要用于网页或文件监控。任务在应用重启后仍会运行，直到被取消。配置格式见 spec_get("task-config")。',
       parameters: {
         type: 'object',
         properties: {

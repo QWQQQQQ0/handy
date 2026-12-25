@@ -142,7 +142,7 @@ LLM 收到以下 prompt 进行每日压缩：
 | `src/api/client.ts` | 修改 | injectSystemPrompt 改为 async，注入长期记忆 |
 | `src/components/app-init-wrapper.tsx` | 修改 | 每日压缩触发（延迟 3s 后台执行） |
 | `src/config/system-prompts.json` | 修改 | Chat prompt 增加记忆管理指令 |
-| `src/services/agent-memory.ts` | 保留 | 旧 localStorage 代码保留作为兜底 |
+| `src/services/agent-memory.ts` | 已删除 | 旧 localStorage 代码无引用（死代码），随 STEP 0 工程债清理移除 |
 
 ## DB 表结构
 

@@ -3,6 +3,7 @@
 import { useState, useEffect, useMemo, useRef } from 'react';
 import { Search } from 'lucide-react';
 import type { SkillTool } from '@/skills/skill';
+import { getBuiltinExecutor } from '@/skills/builtin-executor';
 import { useSettingsStore } from '@/stores/settings-store';
 import { useT } from '@/i18n/strings';
 
@@ -18,74 +19,29 @@ interface ToolSelectorPanelProps {
 }
 
 // Group tools by category for the tool selector panel.
+// 分组单位 = skill（从 executor 注册表反查），不再维护手工工具名名单。
 // Only includes actually registered tool names (stale aliases removed).
-// Tool name → group key
-const TOOL_GROUP_MAP: Record<string, string> = {
-  // ── Desktop screen ──
-  desktop_screenshot: 'desktop', desktop_list_windows: 'desktop', desktop_focus_window: 'desktop',
-  desktop_minimize_window: 'desktop', desktop_maximize_window: 'desktop', desktop_close_window: 'desktop',
-  desktop_resize_window: 'desktop', desktop_get_clipboard: 'desktop', desktop_set_clipboard: 'desktop',
-  desktop_ocr: 'desktop', desktop_click: 'desktop', desktop_drag: 'desktop',
-  desktop_move_cursor: 'desktop', desktop_type: 'desktop', desktop_press_key: 'desktop',
-  desktop_key_down: 'desktop', desktop_key_up: 'desktop', desktop_scroll: 'desktop',
-  desktop_wait: 'desktop', desktop_done: 'desktop', desktop_list_apps: 'desktop',
-  desktop_open_app: 'desktop', code_exec: 'desktop',
-  // ── UIA ──
-  uia_click: 'uia', uia_type: 'uia', uia_get_interactive: 'uia',
-  uia_find_element: 'uia', uia_get_property: 'uia', uia_fingerprint: 'uia',
-  // ── Web ──
-  web_launch: 'web', web_navigate: 'web', web_get_interactive: 'web',
-  web_click: 'web', web_fill: 'web', web_close: 'web', web_wait: 'web', web_done: 'web',
-  run_playwright_script: 'web',
-  // ── Phone ──
-  phone_screenshot: 'phone', phone_tap: 'phone', phone_tap_element: 'phone',
-  phone_swipe: 'phone', phone_type: 'phone', phone_scroll: 'phone',
-  phone_back: 'phone', phone_home: 'phone', phone_get_ui: 'phone',
-  phone_poll_events: 'phone', phone_wait: 'phone', phone_done: 'phone',
-  // ── Code tools ──
-  write_file: 'code', read_file: 'code', glob_files: 'code', grep_files: 'code',
-  generate_code: 'code', generate_project: 'code', execute_code: 'code',
-  save_code: 'code', list_code: 'code', run_command: 'code',
-  web_search: 'code', web_fetch: 'code',
-  // ── App builder ──
-  save_app: 'app', list_apps: 'app', get_app: 'app', update_app: 'app', delete_app: 'app',
-  // ── Office ──
-  generate_doc: 'office', office_detect: 'office', com_read: 'office', com_edit: 'office',
-  doc_code_exec: 'office',
-  // ── System ──
-  list_skills: 'system', toggle_skill: 'system',
-  list_models: 'system', switch_model: 'system', add_model: 'system', update_model: 'system',
-  get_settings: 'system', update_settings: 'system',
-  list_scheduled_tasks: 'system', list_watchers: 'system',
-  // ── Memory / Chat ──
-  agent_memory_update: 'system', search_chat_history: 'system', recall_memory: 'system',
-  think: 'system', request_user_input: 'system', finalize: 'system',
-  // ── Scheduler ──
-  create_timer_task: 'system', create_screen_watcher: 'system',
-  list_recorded_workflows: 'system', cancel_scheduled_task: 'system',
-  // ── Plugin ──
-  string_case_convert: 'plugin', json_format: 'plugin',
-  markdown_to_html: 'plugin', chain_tools_demo: 'plugin',
-};
 
-function getToolGroup(name: string): string {
-  return TOOL_GROUP_MAP[name] || name.split('_')[0] || 'other';
+/** toolName → 分组 key（skill id）＋标签（skill 中文名），由 executor.allSkills 推导 */
+function buildSkillGroupIndex(): { groupOf: (toolName: string) => string; labelOf: (group: string) => string } {
+  const groupOfMap = new Map<string, string>();
+  const labelOfMap = new Map<string, string>();
+  try {
+    for (const skill of getBuiltinExecutor().allSkills) {
+      labelOfMap.set(skill.id, skill.nameCn || skill.name);
+      for (const t of skill.tools) {
+        if (!groupOfMap.has(t.name)) groupOfMap.set(t.name, skill.id);
+      }
+    }
+  } catch { /* executor 未初始化 → 全部落到 other */ }
+  return {
+    groupOf: (name: string) => groupOfMap.get(name) || name.split('_')[0] || 'other',
+    labelOf: (group: string) => labelOfMap.get(group) || `📌 ${group}`,
+  };
 }
 
-const GROUP_LABELS: Record<string, string> = {
-  desktop: '🖥️ Desktop',
-  uia: '♿ UIA',
-  web: '🌐 Web',
-  phone: '📱 Phone',
-  code: '💻 Code',
-  app: '📦 App Builder',
-  office: '📄 Office',
-  system: '⚙️ System',
-  plugin: '🔌 Plugin',
-};
-
-function getGroupLabel(group: string): string {
-  return GROUP_LABELS[group] || `📌 ${group}`;
+function getGroupLabel(group: string, labelOf: (g: string) => string): string {
+  return labelOf(group);
 }
 
 export function ToolSelectorPanel({ tools, selected, setSelected, onClose, compact, onSaveGroup, editingGroupName }: ToolSelectorPanelProps) {
@@ -147,16 +103,17 @@ export function ToolSelectorPanel({ tools, selected, setSelected, onClose, compa
     );
   }, [enabledTools, search]);
 
-  // Group filtered tools
+  // Group filtered tools — 分组来自 executor 注册表（skill 即分组）
+  const skillGroupIndex = useMemo(() => buildSkillGroupIndex(), []);
   const grouped = useMemo(() => {
     const map = new Map<string, SkillTool[]>();
     for (const tool of filteredTools) {
-      const group = getToolGroup(tool.name);
+      const group = skillGroupIndex.groupOf(tool.name);
       if (!map.has(group)) map.set(group, []);
       map.get(group)!.push(tool);
     }
     return map;
-  }, [filteredTools]);
+  }, [filteredTools, skillGroupIndex]);
 
   if (enabledTools.length === 0) {
     return (
@@ -223,7 +180,7 @@ export function ToolSelectorPanel({ tools, selected, setSelected, onClose, compa
                 className="w-3 h-3 rounded"
               />
               <span className="text-[10px] font-semibold text-zinc-400 dark:text-zinc-500 uppercase tracking-wider">
-                {getGroupLabel(group)}
+                {getGroupLabel(group, skillGroupIndex.labelOf)}
               </span>
               <span className="text-[9px] text-zinc-300 dark:text-zinc-600">
                 {groupTools.filter(t => localSelected.has(t.name)).length}/{groupTools.length}
