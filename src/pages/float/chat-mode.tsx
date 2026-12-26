@@ -1,4 +1,4 @@
-import { useRef, useCallback, useEffect, useImperativeHandle, forwardRef, useState, useDeferredValue, useMemo } from 'react';
+import { useRef, useCallback, useEffect, useLayoutEffect, useImperativeHandle, forwardRef, useState, useDeferredValue, useMemo } from 'react';
 import { ChevronDown, ChevronUp, MessageSquarePlus, Trash2, Pencil, Check, X, MessageCircle, Terminal, CheckCircle, XCircle, Loader2 } from 'lucide-react';
 import { useChatStore, ToolMode } from '@/stores/chat-store';
 import { useSettingsStore } from '@/stores/settings-store';
@@ -306,7 +306,7 @@ const ChatMode = forwardRef<ChatModeHandle, Props>(function ChatMode({
   const customToolsRef = useRef(customTools);
   customToolsRef.current = customTools;
 
-  const chatEndRef = useRef<HTMLDivElement>(null);
+  const scrollRef = useRef<HTMLDivElement>(null);
   const [ready, setReady] = useState(false);
   const [showConvList, setShowConvList] = useState(false);
 
@@ -345,7 +345,25 @@ const ChatMode = forwardRef<ChatModeHandle, Props>(function ChatMode({
     return () => window.removeEventListener('storage', syncSticky);
   }, []);
 
-  useEffect(() => { chatEndRef.current?.scrollIntoView({ behavior: 'smooth' }); }, [messages]);
+  // 窗口获得焦点时重新加载消息（主窗口写了新消息到 DB 后浮窗需要刷新，否则切窗口只看到旧记录）
+  useEffect(() => {
+    const reloadIfActive = () => {
+      const s = useChatStore.getState();
+      if (s.activeConversation?.id && !s.isStreaming) {
+        void s.loadMessages(s.activeConversation.id);
+      }
+    };
+    const onVisibility = () => {
+      if (document.visibilityState === 'visible') reloadIfActive();
+    };
+    window.addEventListener('focus', reloadIfActive);
+    document.addEventListener('visibilitychange', onVisibility);
+    return () => {
+      window.removeEventListener('focus', reloadIfActive);
+      document.removeEventListener('visibilitychange', onVisibility);
+    };
+  }, []);
+
   useEffect(() => { setManualMode(false); setFormValues({}); }, [awaitingUserInput]);
 
   // 同步浮窗 toolMode 到 store，确保 sendMessage / editMessage 使用正确的工具筛选
@@ -421,6 +439,14 @@ const ChatMode = forwardRef<ChatModeHandle, Props>(function ChatMode({
     [deferredMessages],
   );
 
+  // 贴底滚动：必须跟随「实际渲染」的 visibleMessages。useDeferredValue 会滞后一帧，
+  // 若只盯 store 的 messages，滚动会跑在旧 DOM 上（旧内容为空/更短时 scrollTop 停在 0），
+  // 切对话/切窗口后新历史填进来也不再滚 → 停在最上方看不到最新消息。
+  useLayoutEffect(() => {
+    const el = scrollRef.current;
+    if (el) el.scrollTop = el.scrollHeight;
+  }, [visibleMessages]);
+
   return (
     <>
       {/* Conversation header */}
@@ -456,7 +482,7 @@ const ChatMode = forwardRef<ChatModeHandle, Props>(function ChatMode({
       </div>
 
       {/* Messages */}
-      <div className="flex-1 overflow-y-auto px-3 py-2 space-y-2 min-h-0 scrollbar-hide">
+      <div ref={scrollRef} className="flex-1 overflow-y-auto px-3 py-2 space-y-2 min-h-0 scrollbar-hide">
         {visibleMessages.length === 0 && (
           <div className="flex items-center justify-center h-full text-zinc-400 dark:text-zinc-500 text-[13px]">
             {sendToModel ? 'Start a conversation' : 'Type to save locally'}
@@ -519,7 +545,6 @@ const ChatMode = forwardRef<ChatModeHandle, Props>(function ChatMode({
             });
           });
         })()}
-        <div ref={chatEndRef} />
       </div>
 
       {/* Error banner */}
