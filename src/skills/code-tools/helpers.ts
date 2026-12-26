@@ -4,11 +4,18 @@
 export const fileCache = new Map<string, string>();
 
 /** Try to write a file via Tauri plugin-fs, falling back to memory cache. */
-export async function tryWriteFile(filePath: string, content: string): Promise<{ ok: boolean; path: string; method: string }> {
+export async function tryWriteFile(filePath: string, content: string, mode: 'overwrite' | 'append' = 'overwrite'): Promise<{ ok: boolean; path: string; method: string }> {
   // Resolve relative paths to workspace/ unless already there or absolute
   const resolved = filePath.startsWith('workspace/') || filePath.startsWith('workspace\\') || filePath.includes(':')
     ? filePath
     : `workspace/${filePath.startsWith('/') ? filePath.slice(1) : filePath}`;
+
+  // append：先读出现有内容再整体写回（现有落盘路径只支持覆盖写）
+  if (mode === 'append') {
+    const existing = await tryReadFile(resolved);
+    content = (existing.ok ? existing.content : '') + content;
+  }
+
   fileCache.set(resolved, content);
 
   // Resolve to absolute for filesystem operations (respects user's workspace setting)

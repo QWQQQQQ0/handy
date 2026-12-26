@@ -48,9 +48,9 @@ export class CodeToolsSkill implements Skill {
     {
       name: 'write_file',
       menu: 'inline',
-      description: 'Write a file to the workspace/ directory. For project code files, scripts, and configs. NOT for complete web applications — use save_app to deliver finished apps to the user.',
+      description: 'Write a file to the workspace/ directory. For project code files, scripts, and configs. NOT for complete web applications — use save_app to deliver finished apps to the user. For long content, split it into chunks: first call with mode "overwrite", then follow-up calls with mode "append".',
       nameCn: '写入文件',
-      descriptionCn: '将文件写入 workspace/ 目录。用于项目代码文件和脚本。完整 Web 应用请用 save_app 交付。',
+      descriptionCn: '将文件写入 workspace/ 目录。用于项目代码文件和脚本。完整 Web 应用请用 save_app 交付。长内容请分块写入：首次用 mode "overwrite"，后续用 mode "append" 追加。',
       parameters: {
         type: 'object',
         properties: {
@@ -58,7 +58,12 @@ export class CodeToolsSkill implements Skill {
             type: 'string',
             description: 'File path under workspace/ (e.g. workspace/my-project/index.html, workspace/scripts/helper.py)',
           },
-          content: { type: 'string', description: 'File content to write' },
+          content: { type: 'string', description: 'File content to write (for mode "append": the next chunk to add at the end)' },
+          mode: {
+            type: 'string',
+            enum: ['overwrite', 'append'],
+            description: 'Write mode. "overwrite" (default) replaces the file; "append" adds content to the end of the existing file.',
+          },
         },
         required: ['file_path', 'content'],
       },

@@ -2,6 +2,7 @@
 
 import type { LLMMessage } from '@/types/message';
 import type { LLMAdapter } from './types';
+import { DEFAULT_MAX_OUTPUT_TOKENS, TRUNCATED_MARKER } from './types';
 import { logLLMRequest } from './request-logger';
 
 export class OpenAIAdapter implements LLMAdapter {
@@ -9,13 +10,14 @@ export class OpenAIAdapter implements LLMAdapter {
   readonly displayName = 'OpenAI / 兼容接口';
   readonly defaultBaseUrl = 'https://api.openai.com/v1';
 
-  async *chat({ messages, model, apiKey, baseUrl, tools, thinkingMode }: {
+  async *chat({ messages, model, apiKey, baseUrl, tools, thinkingMode, maxOutputTokens }: {
     messages: LLMMessage[];
     model: string;
     apiKey: string;
     baseUrl?: string;
     tools?: Record<string, unknown>[];
     thinkingMode?: boolean;
+    maxOutputTokens?: number;
   }): AsyncGenerator<string> {
     const url = `${baseUrl ?? this.defaultBaseUrl}/chat/completions`;
 
@@ -39,6 +41,7 @@ export class OpenAIAdapter implements LLMAdapter {
       model,
       messages: bodyMessages,
       stream: true,
+      max_tokens: maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
     };
 
     if (tools && tools.length > 0) {
@@ -151,6 +154,7 @@ export class OpenAIAdapter implements LLMAdapter {
     let fullText = '';
     let chunkCount = 0;
     let errorCount = 0;
+    let truncated = false;
 
     console.log('[openai] Starting to read SSE stream...');
     for await (const line of decodeStreamToLines(response.body)) {
@@ -177,6 +181,9 @@ export class OpenAIAdapter implements LLMAdapter {
 
         const choices = json['choices'] as Array<Record<string, unknown>> | undefined;
         if (!choices || choices.length === 0) continue;
+
+        // 输出被长度上限截断（此时 tool call 参数 JSON 很可能是残缺的）
+        if (choices[0]['finish_reason'] === 'length') truncated = true;
 
         const delta = choices[0]['delta'] as Record<string, unknown> | undefined;
         if (!delta) continue;
@@ -242,6 +249,9 @@ export class OpenAIAdapter implements LLMAdapter {
       });
       yield `__TOOLS__:${JSON.stringify(calls)}`;
     }
+
+    // 输出被截断：通知消费方（工具循环据此判断参数可能不完整）
+    if (truncated) yield `${TRUNCATED_MARKER}1`;
 
     console.log('[openai] SSE stream processing complete:', {
       chunkCount,

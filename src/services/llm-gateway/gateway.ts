@@ -6,8 +6,10 @@ import { OpenAIAdapter } from '@/adapters/openai';
 import { AnthropicAdapter } from '@/adapters/anthropic';
 import { GoogleAdapter } from '@/adapters/google';
 import type { LLMAdapter } from '@/adapters/types';
+import { TRUNCATED_MARKER } from '@/adapters/types';
 import type { LLMMessage, ToolCallResponse } from '@/types/message';
 import type { ProviderConfig } from '@/types/provider';
+import { parseToolArgs } from '@/utils/content';
 import systemPrompts from '@/config/system-prompts.json';
 import { getOverrideSync } from '@/services/prompt-override-cache';
 
@@ -382,6 +384,7 @@ export class LlmGateway implements IModelService {
       baseUrl: provider.baseUrl,
       tools: adapterTools,
       thinkingMode: provider.thinkingMode,
+      maxOutputTokens: provider.maxOutputTokens,
     });
 
     let fullResponse = '';
@@ -421,6 +424,8 @@ export class LlmGateway implements IModelService {
         throw new Error(chunk.substring(10));
       } else if (chunk.startsWith('__REASONING__:')) {
         reasoningContent += chunk.substring(14);
+      } else if (chunk.startsWith(TRUNCATED_MARKER)) {
+        // 输出被截断标记，不进文本
       } else {
         responseText += chunk;
       }
@@ -440,11 +445,16 @@ export class LlmGateway implements IModelService {
         arguments: (tc['function'] as Record<string, unknown>)['arguments'] as string,
       },
     }));
-    const results = toolCallObjs.map((tc) => ({
-      id: tc.id,
-      name: tc.function.name,
-      arguments: JSON.parse(tc.function.arguments),
-    }));
+    const results = toolCallObjs.map((tc) => {
+      // 参数残缺（输出被截断）时必须报错，不能拿 {} 去执行工具
+      const parsed = parseToolArgs(tc.function.arguments);
+      if (!parsed.ok) throw new Error(`${tc.function.name}: ${parsed.error}`);
+      return {
+        id: tc.id,
+        name: tc.function.name,
+        arguments: parsed.args,
+      };
+    });
 
     const assistantMessage: LLMMessage = { role: 'assistant', content: responseText || null, toolCalls: toolCallObjs, reasoning_content: reasoningContent || undefined };
     console.debug(`[LlmGateway] callWithTools: hasRC=${!!reasoningContent}, rcLen=${reasoningContent.length}, tools=${results.map(t=>t.name).join(',')}`);

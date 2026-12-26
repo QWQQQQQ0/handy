@@ -2,6 +2,7 @@
 
 import type { LLMMessage } from '@/types/message';
 import type { LLMAdapter } from './types';
+import { DEFAULT_MAX_OUTPUT_TOKENS, TRUNCATED_MARKER } from './types';
 import { logLLMRequest } from './request-logger';
 
 export class AnthropicAdapter implements LLMAdapter {
@@ -9,13 +10,14 @@ export class AnthropicAdapter implements LLMAdapter {
   readonly displayName = 'Anthropic';
   readonly defaultBaseUrl = 'https://api.anthropic.com';
 
-  async *chat({ messages, model, apiKey, baseUrl, tools, thinkingMode }: {
+  async *chat({ messages, model, apiKey, baseUrl, tools, thinkingMode, maxOutputTokens }: {
     messages: LLMMessage[];
     model: string;
     apiKey: string;
     baseUrl?: string;
     tools?: Record<string, unknown>[];
     thinkingMode?: boolean;
+    maxOutputTokens?: number;
   }): AsyncGenerator<string> {
     const url = `${baseUrl ?? this.defaultBaseUrl}/v1/messages`;
 
@@ -30,7 +32,7 @@ export class AnthropicAdapter implements LLMAdapter {
     const body: Record<string, unknown> = {
       model,
       messages: conversationMessages,
-      max_tokens: 16000,
+      max_tokens: maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS,
       stream: true,
     };
     if (systemMessages.length > 0) {
@@ -97,6 +99,7 @@ export class AnthropicAdapter implements LLMAdapter {
     if (!response.body) throw new Error('Anthropic API response has no body');
 
     const toolUseBlocks = new Map<number, Record<string, unknown>>();
+    let truncated = false;
 
     for await (const line of decodeStreamToLines(response.body)) {
       if (!line.startsWith('data: ')) continue;
@@ -134,6 +137,10 @@ export class AnthropicAdapter implements LLMAdapter {
           // 普通文本
           const text = delta?.['text'] as string | undefined;
           if (text && text.length > 0) yield text;
+        } else if (type === 'message_delta') {
+          // 输出被长度上限截断（此时 tool_use 的 input_json 很可能是残缺的）
+          const stop = (json['delta'] as Record<string, unknown> | undefined)?.['stop_reason'];
+          if (stop === 'max_tokens') truncated = true;
         }
         // content_block_stop — handled at stream end
       } catch {
@@ -144,22 +151,22 @@ export class AnthropicAdapter implements LLMAdapter {
     // Emit tool calls if any were accumulated
     if (toolUseBlocks.size > 0) {
       const calls = Array.from(toolUseBlocks.values()).map((b) => {
-        let input: Record<string, unknown>;
-        try {
-          input = JSON.parse(b['_jsonBuf'] as string);
-        } catch {
-          input = {};
-        }
+        // 残缺 JSON（输出被截断）原样透传，交下游 parseToolArgs 报错回传模型；
+        // 这里不能 catch 成 {}，否则截断会伪装成合法空参数混过去
+        const rawInput = ((b['_jsonBuf'] as string) || '').trim();
         return {
           id: b['id'],
           function: {
             name: b['name'],
-            arguments: JSON.stringify(input),
+            arguments: rawInput || '{}',
           },
         };
       });
       yield `__TOOLS__:${JSON.stringify(calls)}`;
     }
+
+    // 输出被截断：通知消费方（工具循环据此判断参数可能不完整）
+    if (truncated) yield `${TRUNCATED_MARKER}1`;
   }
 }
 

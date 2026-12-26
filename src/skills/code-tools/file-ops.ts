@@ -14,11 +14,12 @@ function touchKb(filePath: string): void {
 export async function handleWriteFile(params: Record<string, unknown>): Promise<SkillResult> {
   const filePath = params['file_path'] as string;
   const content = params['content'] as string;
+  const mode = params['mode'] === 'append' ? 'append' : 'overwrite';
 
   if (!filePath) return SkillFail('file_path is required');
   if (content === undefined) return SkillFail('content is required');
 
-  const result = await tryWriteFile(filePath, content);
+  const result = await tryWriteFile(filePath, content, mode);
   if (result.ok) touchKb(result.path ?? filePath);
 
   if (result.method === 'memory-cache') {
@@ -29,9 +30,10 @@ export async function handleWriteFile(params: Record<string, unknown>): Promise<
     });
   }
 
-  return SkillOk(`File written successfully: ${filePath} (via ${result.method})`, {
+  return SkillOk(`File ${mode === 'append' ? 'appended' : 'written'} successfully: ${filePath} (via ${result.method})`, {
     file_path: filePath,
     method: result.method,
+    mode,
   });
 }
 

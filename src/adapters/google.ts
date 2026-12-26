@@ -2,6 +2,7 @@
 
 import type { LLMMessage } from '@/types/message';
 import type { LLMAdapter } from './types';
+import { DEFAULT_MAX_OUTPUT_TOKENS, TRUNCATED_MARKER } from './types';
 import { logLLMRequest } from './request-logger';
 
 export class GoogleAdapter implements LLMAdapter {
@@ -9,18 +10,22 @@ export class GoogleAdapter implements LLMAdapter {
   readonly displayName = 'Google Gemini';
   readonly defaultBaseUrl = 'https://generativelanguage.googleapis.com';
 
-  async *chat({ messages, model, apiKey, baseUrl, tools }: {
+  async *chat({ messages, model, apiKey, baseUrl, tools, maxOutputTokens }: {
     messages: LLMMessage[];
     model: string;
     apiKey: string;
     baseUrl?: string;
     tools?: Record<string, unknown>[];
+    maxOutputTokens?: number;
   }): AsyncGenerator<string> {
     const url = `${baseUrl ?? this.defaultBaseUrl}/v1beta/models/${model}:streamGenerateContent?key=${apiKey}`;
 
     const [contents, systemInstruction] = convertMessagesForGemini(messages);
 
-    const body: Record<string, unknown> = { contents };
+    const body: Record<string, unknown> = {
+      contents,
+      generationConfig: { maxOutputTokens: maxOutputTokens ?? DEFAULT_MAX_OUTPUT_TOKENS },
+    };
     if (systemInstruction != null) {
       body['systemInstruction'] = {
         parts: [{ text: systemInstruction }],
@@ -73,6 +78,7 @@ export class GoogleAdapter implements LLMAdapter {
     if (!response.body) throw new Error('Gemini API response has no body');
 
     const functionCalls = new Map<number, Record<string, unknown>>();
+    let truncated = false;
 
     for await (const line of decodeStreamToLines(response.body)) {
       if (line.trim().length === 0) continue;
@@ -80,6 +86,8 @@ export class GoogleAdapter implements LLMAdapter {
         const json = JSON.parse(line);
         const candidates = json['candidates'] as Array<Record<string, unknown>> | undefined;
         if (!candidates || candidates.length === 0) continue;
+        // 输出被长度上限截断（此时 functionCall 参数很可能是残缺的）
+        if (candidates[0]['finishReason'] === 'MAX_TOKENS') truncated = true;
         const content = candidates[0]['content'] as Record<string, unknown> | undefined;
         const parts = content?.['parts'] as Array<Record<string, unknown>> | undefined;
         if (!parts || parts.length === 0) continue;
@@ -109,6 +117,9 @@ export class GoogleAdapter implements LLMAdapter {
     if (functionCalls.size > 0) {
       yield `__TOOLS__:${JSON.stringify(Array.from(functionCalls.values()))}`;
     }
+
+    // 输出被截断：通知消费方（工具循环据此判断参数可能不完整）
+    if (truncated) yield `${TRUNCATED_MARKER}1`;
   }
 }
 

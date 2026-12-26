@@ -9,7 +9,8 @@ import type { TaskTreeRow } from '@/db/types';
 import type { ISkillExecutor } from '@/interfaces/skill-executor';
 import type { ToolContext } from '@/skills/skill';
 import type { ProviderConfig } from '@/types/provider';
-import { truncateToolResult } from '@/utils/content';
+import { truncateToolResult, parseToolArgs } from '@/utils/content';
+import { TRUNCATED_MARKER } from '@/adapters/types';
 import { getTaskTools, getTaskToolDef, getTaskToolDefs } from './tools';
 import { buildTaskContext } from './context-builder';
 import { AgentEndpoint } from '@/api/types';
@@ -289,6 +290,8 @@ export class TaskAgentRunner {
             reasoningText += rc;
             // 实时流式推理 — stream_chunk 事件仅 FreeAgent 等需要实时过程的消费者使用
             onProgress?.({ type: 'stream_chunk', text: '', reasoning: rc, turn });
+          } else if (chunk.startsWith(TRUNCATED_MARKER)) {
+            // 输出被长度上限截断 —— 标记不进正文；参数解析失败时错误信息会体现
           } else {
             responseText += chunk;
             // 实时流式文本 — 触发 stream_chunk 事件让 UI 更新
@@ -387,7 +390,9 @@ export class TaskAgentRunner {
         }
 
         onProgress?.({ type: 'tool_start', name: tc.name, args: tc.args, turn, id: tc.id });
-        const result = await this.executeTool(tc.name, tc.args, taskId, agentId, turn, toolCtx);
+        const result = tc.argsError
+          ? { success: false, message: tc.argsError }
+          : await this.executeTool(tc.name, tc.args, taskId, agentId, turn, toolCtx);
         onProgress?.({ type: 'tool_end', name: tc.name, success: result.success, message: result.message, turn, id: tc.id });
 
         // 捕获最后一个成功工具的返回消息（出错时可用于保留部分结果）
@@ -606,20 +611,17 @@ export class TaskAgentRunner {
 
   // ── 工具调用解析 ──
 
-  private parseToolCalls(json: string): Array<{ id: string; name: string; args: Record<string, unknown> }> {
+  private parseToolCalls(json: string): Array<{ id: string; name: string; args: Record<string, unknown>; argsError?: string }> {
     try {
       const list = JSON.parse(json) as Array<Record<string, unknown>>;
       return list.map((tc) => {
         const func = tc['function'] as Record<string, unknown>;
-        let args: Record<string, unknown> = {};
-        try {
-          args = JSON.parse(func['arguments'] as string);
-        } catch { /* use empty */ }
-        return {
-          id: String(tc['id'] ?? '') || `call_${crypto.randomUUID().slice(0, 8)}`,
-          name: String(func['name'] ?? ''),
-          args,
-        };
+        const id = String(tc['id'] ?? '') || `call_${crypto.randomUUID().slice(0, 8)}`;
+        const name = String(func['name'] ?? '');
+        // 参数残缺（多为输出被截断）→ 记 argsError，执行时回传错误而不是拿 {} 跑
+        const parsed = parseToolArgs(func['arguments'] as string);
+        if (!parsed.ok) return { id, name, args: {}, argsError: parsed.error };
+        return { id, name, args: parsed.args };
       });
     } catch {
       return [];

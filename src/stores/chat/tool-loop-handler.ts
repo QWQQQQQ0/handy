@@ -5,7 +5,8 @@ import type { ProviderConfig } from '@/types/provider';
 import { serializeContent } from '@/utils/content';
 import { useSettingsStore } from '@/stores/settings-store';
 import { ToolMode, getChatBasicTools, getAgentToolFilter, getAgentEndpoint } from './tool-config';
-import { truncateToolResult } from '@/utils/content';
+import { truncateToolResult, parseToolArgs } from '@/utils/content';
+import { TRUNCATED_MARKER } from '@/adapters/types';
 import { buildLLMHistory } from './build-llm-history';
 import {
   ModelScenario,
@@ -780,6 +781,10 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
         toolCallJson = chunk.substring(10);
         continue;
       }
+      if (chunk.startsWith(TRUNCATED_MARKER)) {
+        // 输出被长度上限截断 —— 标记不进正文；参数解析失败时错误信息会体现
+        continue;
+      }
       roundText += chunk;
       set((s) => {
         s.messages = (s.messages as ChatMessage[]).map((m) =>
@@ -926,8 +931,24 @@ export async function handleToolLoop(ctx: ToolLoopContext): Promise<void> {
     for (const call of basicCalls) {
       const toolName = call.function!.name!;
       const toolCallId = call.id || crypto.randomUUID();
-      let args: Record<string, unknown> = {};
-      try { args = JSON.parse(call.function!.arguments ?? '{}'); } catch { /* empty */ }
+      // 参数残缺（多为输出被截断）→ 不执行工具，把错误回传给模型重试
+      const parsedArgs = parseToolArgs(call.function!.arguments);
+      if (!parsedArgs.ok) {
+        const errContent = JSON.stringify({ success: false, message: parsedArgs.error });
+        const errMsgId = crypto.randomUUID();
+        set((s) => {
+          (s.messages as ChatMessage[]).push({
+            id: errMsgId, conversationId, role: 'tool' as const,
+            toolCallId, content: errContent, timestamp: new Date().toISOString(), status: 'done' as const,
+          });
+        });
+        await db.execute(
+          'INSERT INTO messages (id, conversation_id, role, content, timestamp, tool_call_id, agent_internal, agent_type) VALUES (?, ?, ?, ?, ?, ?, 0, \'\')',
+          [errMsgId, conversationId, 'tool', errContent, new Date().toISOString(), toolCallId],
+        );
+        continue;
+      }
+      const args = parsedArgs.args;
 
       // run_command / execute_code / doc_code_exec 需要确认
       if (toolName === 'run_command' || toolName === 'execute_code' || toolName === 'doc_code_exec') {

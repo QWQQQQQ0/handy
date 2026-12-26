@@ -3,7 +3,8 @@
 import { getModelService } from '@/services/model-service-singleton';
 import { ChatAgent } from '@/agents/chat-api';
 import type { LLMMessage, ChatMessage, MessageContent, ToolCall, ToolCallResult } from '@/types/message';
-import { serializeContent, deserializeContent, truncateToolResult } from '@/utils/content';
+import { serializeContent, deserializeContent, truncateToolResult, parseToolArgs } from '@/utils/content';
+import { TRUNCATED_MARKER } from '@/adapters/types';
 import { getDB } from '@/db';
 import { markUserInteraction } from '@/services/self-admin/confirm';
 
@@ -157,6 +158,8 @@ export async function* sendChatMessage(params: SendMessageParams): AsyncGenerato
           yield { messages: buildVisible(visibleMessages), debugMessages: [...debugMessages], isStreaming: true };
         } else if (chunk.startsWith('__TOOLS__:')) {
           toolCallJson = chunk.substring(10);
+        } else if (chunk.startsWith(TRUNCATED_MARKER)) {
+          // 输出被长度上限截断 —— 标记不进正文；下面参数解析失败时错误信息会体现
         } else {
           textBuffer += chunk;
           visibleMessages[visibleMessages.length - 1] = {
@@ -214,12 +217,9 @@ export async function* sendChatMessage(params: SendMessageParams): AsyncGenerato
           const funcName = func['name'] as string;
           const funcArgs = func['arguments'] as string;
 
-          let args: Record<string, unknown>;
-          try {
-            args = JSON.parse(funcArgs);
-          } catch {
-            args = {};
-          }
+          // 参数残缺（多为输出被截断）→ 不执行工具，把错误回传给模型重试
+          const parsedArgs = parseToolArgs(funcArgs);
+          const args = parsedArgs.ok ? parsedArgs.args : {};
 
           debugMessages.push({
             id: crypto.randomUUID(),
@@ -234,7 +234,9 @@ export async function* sendChatMessage(params: SendMessageParams): AsyncGenerato
 
           // ── run_command / execute_code / doc_code_exec: inline confirmation before execution ──
           let result: { success: boolean; message: string; data?: Record<string, unknown> };
-          if (funcName === 'run_command' || funcName === 'execute_code' || funcName === 'doc_code_exec') {
+          if (!parsedArgs.ok) {
+            result = { success: false, message: parsedArgs.error };
+          } else if (funcName === 'run_command' || funcName === 'execute_code' || funcName === 'doc_code_exec') {
             const displayCmd = funcName === 'run_command'
               ? (args['command'] as string ?? '')
               : (funcName === 'doc_code_exec' ? `[Python(doc)] ` : `[${args['language'] ?? 'code'}] `) + String(args['code'] ?? '').substring(0, 300);

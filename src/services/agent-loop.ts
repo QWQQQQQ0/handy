@@ -6,7 +6,8 @@ import type { ProviderConfig } from '@/types/provider';
 import { AgentEndpoint } from '@/api/types';
 import type { ISkillExecutor } from '@/interfaces/skill-executor';
 import { apiStreamCompat } from '@/api/client';
-import { truncateToolResult } from '@/utils/content';
+import { truncateToolResult, parseToolArgs } from '@/utils/content';
+import { TRUNCATED_MARKER } from '@/adapters/types';
 import { markUserInteraction } from '@/services/self-admin/confirm';
 
 export interface AgentLoopOptions {
@@ -100,6 +101,10 @@ export async function runAgentLoop(
         toolCallJson = chunk.substring(10);
         continue;
       }
+      if (chunk.startsWith(TRUNCATED_MARKER)) {
+        // 输出被长度上限截断 —— 标记不进正文
+        continue;
+      }
       roundText += chunk;
       onText?.(responseText + roundText, roundText);
     }
@@ -149,10 +154,19 @@ export async function runAgentLoop(
     // Execute each tool and add results to history
     for (const call of calls) {
       const fnName = call.function?.name || 'unknown';
-      let args: Record<string, unknown> = {};
-      try {
-        args = JSON.parse(call.function?.arguments || '{}');
-      } catch {/* use empty */}
+      // 参数残缺（多为输出被截断）→ 不执行工具，把错误回传给模型重试
+      const parsedArgs = parseToolArgs(call.function?.arguments);
+      if (!parsedArgs.ok) {
+        const toolCallId = call.id || `call_${crypto.randomUUID().substring(0, 8)}`;
+        messages.push({
+          role: 'tool',
+          toolCallId,
+          content: JSON.stringify({ success: false, message: parsedArgs.error }),
+        });
+        onToolResult?.(fnName, false, parsedArgs.error);
+        continue;
+      }
+      const args = parsedArgs.args;
 
       onToolCall?.(fnName, args);
 
