@@ -10,15 +10,16 @@ compatibility: Requires Tauri v2+
 usage: |-
   ## Quick Start
 
-  1. **Write a file**: write_file({file_path, content}) — saves code to the project directory
-  2. **Read a file**: read_file({file_path}) — loads file content from the project
-  3. **Generate code**: generate_code({task, language, context?, constraints?}) — LLM generates code from a description
-  4. **Execute code**: execute_code({code, language, timeout_ms?}) — runs code in a sandbox (JS/Python/SQL/HTML)
-  5. **Save to registry**: save_code({name, code, language, description?, tags?}) — persist for reuse
-  6. **Search registry**: list_code({search?, language?, tag?}) — find saved code snippets
-  7. **Run shell command**: run_command({command, cwd?, timeout_ms?}) — execute any CLI tool
-  8. **Find files**: glob_files({pattern, path?}) — match filenames by glob pattern
-  9. **Search content**: grep_files({pattern, path?, glob?, case_sensitive?, max_results?}) — regex search file contents
+  1. **Write a file**: write_file({file_path, content, mode?}) — saves code to the project directory; use mode:"append" to write long content in chunks
+  2. **Edit a file**: edit_file({file_path, old_string, new_string, replace_all?}) — exact-match replacement, preferred over write_file for modifying existing files
+  3. **Read a file**: read_file({file_path}) — loads file content from the project
+  4. **Generate code**: generate_code({task, language, context?, constraints?}) — LLM generates code from a description
+  5. **Execute code**: execute_code({code, language, timeout_ms?}) — runs code in a sandbox (JS/Python/SQL/HTML)
+  6. **Save to registry**: save_code({name, code, language, description?, tags?}) — persist for reuse
+  7. **Search registry**: list_code({search?, language?, tag?}) — find saved code snippets
+  8. **Run shell command**: run_command({command, cwd?, timeout_ms?}) — execute any CLI tool
+  9. **Find files**: glob_files({pattern, path?}) — match filenames by glob pattern
+  10. **Search content**: grep_files({pattern, path?, glob?, case_sensitive?, max_results?}) — regex search file contents
 
   ## Execution Environment
 
@@ -64,6 +65,31 @@ tools:
           description: File content to write
       required: [file_path, content]
     returns: '{"path":"absolute file path","written":true,"size":number}'
+
+  - name: edit_file
+    menu: inline
+    description: >-
+      Edit an existing file by exact string replacement. old_string must match
+      the file exactly (including whitespace) and appear exactly once, unless
+      replace_all is true. Preferred over write_file for changes to existing
+      files — only the changed text is sent, not the whole file.
+    parameters:
+      type: object
+      properties:
+        file_path:
+          type: string
+          description: File path to edit
+        old_string:
+          type: string
+          description: Exact text to replace, must be unique unless replace_all
+        new_string:
+          type: string
+          description: Replacement text
+        replace_all:
+          type: boolean
+          description: Replace every occurrence instead of requiring a unique match. Default false.
+      required: [file_path, old_string, new_string]
+    returns: '{"file_path":"...","replacements":number,"method":"plugin-fs|invoke|memory-cache"}'
 
   - name: read_file
     menu: inline

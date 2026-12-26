@@ -16,7 +16,7 @@ export interface CodeGatewayResponse {
 // Code agent 允许使用的工具
 const CODE_TOOL_FILTER = new Set([
   // 文件操作
-  'read_file', 'write_file', 'glob_files', 'grep_files',
+  'read_file', 'write_file', 'edit_file', 'glob_files', 'grep_files',
   // 代码生成 & 执行
   'generate_code', 'generate_project', 'execute_code',
   'save_code', 'list_code',

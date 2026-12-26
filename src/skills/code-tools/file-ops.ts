@@ -1,8 +1,9 @@
-// Handlers for write_file and read_file tools.
+// Handlers for write_file / edit_file / read_file tools.
 
 import type { SkillResult } from '@/types/skill';
 import { SkillOk, SkillFail } from '../skill';
 import { tryWriteFile, tryReadFile } from './helpers';
+import { applyTextEdit } from './text-edit';
 
 /** 文件使用信号 → 知识库热度回写（异步非致命） */
 function touchKb(filePath: string): void {
@@ -34,6 +35,41 @@ export async function handleWriteFile(params: Record<string, unknown>): Promise<
     file_path: filePath,
     method: result.method,
     mode,
+  });
+}
+
+export async function handleEditFile(params: Record<string, unknown>): Promise<SkillResult> {
+  const filePath = params['file_path'] as string;
+  const oldString = params['old_string'] as string;
+  const newString = params['new_string'] as string;
+  const replaceAll = params['replace_all'] === true;
+
+  if (!filePath) return SkillFail('file_path is required');
+  if (oldString === undefined || oldString === null) return SkillFail('old_string is required');
+  if (newString === undefined || newString === null) return SkillFail('new_string is required');
+
+  const read = await tryReadFile(filePath);
+  if (!read.ok) return SkillFail(read.error || `File not found: ${filePath}`, { file_path: filePath });
+
+  const edit = applyTextEdit(read.content, oldString, newString, replaceAll);
+  if (!edit.ok) return SkillFail(edit.message, { file_path: filePath });
+
+  const result = await tryWriteFile(filePath, edit.content);
+  if (result.ok) touchKb(result.path ?? filePath);
+
+  const summary = `File edited successfully: ${filePath} (${edit.count} replacement${edit.count > 1 ? 's' : ''}${edit.note ? `, ${edit.note}` : ''})`;
+  if (result.method === 'memory-cache') {
+    return SkillOk(summary, {
+      file_path: filePath,
+      replacements: edit.count,
+      method: result.method,
+      note: 'Tauri file-system plugin is not available. Content is cached in memory only.',
+    });
+  }
+  return SkillOk(summary, {
+    file_path: filePath,
+    replacements: edit.count,
+    method: result.method,
   });
 }
 

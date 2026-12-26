@@ -283,7 +283,8 @@ src/skills/code-tools/
 ├── index.ts                   -- CodeToolsSkill 主类 + 工具定义 + 执行分发 + setWorkspacePath
 ├── helpers.ts                 -- 共享辅助：文件 I/O、代码块提取、提示构建
 ├── shell-utils.ts             -- Shell 工具：命令安全、执行、目录列表、文件搜索、Glob
-├── file-ops.ts                -- write_file / read_file 处理器
+├── file-ops.ts                -- write_file / edit_file / read_file 处理器
+├── text-edit.ts               -- edit_file 纯替换逻辑（唯一匹配 / replace_all / 换行符归一）
 ├── code-gen.ts                -- generate_code / execute_code 处理器
 ├── registry.ts                -- save_code / list_code / generate_project 处理器
 ├── shell-cmd.ts               -- run_command 处理器
@@ -931,7 +932,7 @@ Chat LLM (系统配置工具 + request_agent)
       │
       └── agent='code' → CodeGateway (轻量，无意图分类)
           └── TaskAgentRunner (codeAgent 端点, 代码/文件工具集)
-              ├── read_file / write_file → 文件读写
+              ├── read_file / write_file / edit_file → 文件读写编辑
               ├── glob / search_files → 文件搜索
               ├── generate_code → 代码生成
               ├── run_command → Shell 命令执行

@@ -22,7 +22,7 @@ import type { ProviderConfig } from '@/types/provider';
 import { ModelScenario } from '@/services/llm-gateway/gateway';
 
 // Handler imports
-import { handleWriteFile, handleReadFile } from './file-ops';
+import { handleWriteFile, handleEditFile, handleReadFile } from './file-ops';
 import { handleGenerateCode, handleExecuteCode } from './code-gen';
 import type { CodeGenEnv } from './code-gen';
 import { handleSaveCode, handleListCode, handleGenerateProject } from './registry';
@@ -48,9 +48,9 @@ export class CodeToolsSkill implements Skill {
     {
       name: 'write_file',
       menu: 'inline',
-      description: 'Write a file to the workspace/ directory. For project code files, scripts, and configs. NOT for complete web applications — use save_app to deliver finished apps to the user. For long content, split it into chunks: first call with mode "overwrite", then follow-up calls with mode "append".',
+      description: 'Write a file to the workspace/ directory. For project code files, scripts, and configs. NOT for complete web applications — use save_app to deliver finished apps to the user. For long content, split it into chunks: first call with mode "overwrite", then follow-up calls with mode "append". To modify part of an existing file, use edit_file instead — it only sends the changed text, not the whole file.',
       nameCn: '写入文件',
-      descriptionCn: '将文件写入 workspace/ 目录。用于项目代码文件和脚本。完整 Web 应用请用 save_app 交付。长内容请分块写入：首次用 mode "overwrite"，后续用 mode "append" 追加。',
+      descriptionCn: '将文件写入 workspace/ 目录。用于项目代码文件和脚本。完整 Web 应用请用 save_app 交付。长内容请分块写入：首次用 mode "overwrite"，后续用 mode "append" 追加。修改已有文件的局部请改用 edit_file，只传改动部分，不必重传整个文件。',
       parameters: {
         type: 'object',
         properties: {
@@ -66,6 +66,26 @@ export class CodeToolsSkill implements Skill {
           },
         },
         required: ['file_path', 'content'],
+      },
+    },
+    {
+      name: 'edit_file',
+      menu: 'inline',
+      description: 'Edit an existing file by exact string replacement. old_string must match the file EXACTLY (including whitespace) and appear exactly once, unless replace_all is true. Prefer this over write_file for changes to existing files — only the changed text is sent, not the whole file.',
+      nameCn: '编辑文件',
+      descriptionCn: '精确字符串替换方式编辑已有文件。old_string 必须与文件内容完全一致（含空白字符），且恰好出现一次（replace_all 为 true 时不限）。修改已有文件优先用本工具，只传改动部分，不必重传整个文件。',
+      parameters: {
+        type: 'object',
+        properties: {
+          file_path: { type: 'string', description: 'File path to edit' },
+          old_string: { type: 'string', description: 'Exact text to replace. Must match the file exactly, including whitespace and indentation.' },
+          new_string: { type: 'string', description: 'Replacement text' },
+          replace_all: {
+            type: 'boolean',
+            description: 'Replace every occurrence of old_string instead of requiring a unique match. Default false.',
+          },
+        },
+        required: ['file_path', 'old_string', 'new_string'],
       },
     },
     {
@@ -344,6 +364,8 @@ export class CodeToolsSkill implements Skill {
       switch (toolName) {
         case 'write_file':
           return await handleWriteFile(params);
+        case 'edit_file':
+          return await handleEditFile(params);
         case 'read_file':
           return await handleReadFile(params);
         case 'generate_code':
@@ -396,6 +418,10 @@ export class CodeToolsSkill implements Skill {
         if (tool.descriptionCn) tool.descriptionCn = strip(tool.descriptionCn) + wsNote;
       }
       if (tool.name === 'read_file') {
+        tool.description = strip(tool.description) + wsNote;
+        if (tool.descriptionCn) tool.descriptionCn = strip(tool.descriptionCn) + wsNote;
+      }
+      if (tool.name === 'edit_file') {
         tool.description = strip(tool.description) + wsNote;
         if (tool.descriptionCn) tool.descriptionCn = strip(tool.descriptionCn) + wsNote;
       }
